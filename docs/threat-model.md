@@ -1,0 +1,59 @@
+# Threat Model & MITRE ATT&CK Coverage Matrix
+
+本ドキュメントは、`aegis-zero-trust-platform` における脅威モデリング（**Assumed Breach：侵入前提**）と、各攻撃フェーズに対する多層防御（Prevent / Contain / Detect / Respond）のマッピングを定義します。
+
+---
+
+## 1. 前提条件（Assumed Breach）と保護対象資産（Crown Jewels）
+
+インターネット公開されるマイクロサービスにおいて、未知の脆弱性や依存ライブラリのゼロデイによって **「アプリケーション Pod 内で任意コード実行（RCE）や SSRF が発生する可能性はゼロにできない」** という前提に立ちます。
+
+単一防御の突破を許容したうえで、攻撃者が最終目的を達成する前に封じ込めるべき **3つの最重要資産（Crown Jewels）** を以下に定めます。
+
+1. **クラウド IAM 権限と他テナント／アカウントへの横展開経路**（EC2 IMDS クレデンシャル、過剰な ServiceAccount トークン、静的 IAM キー）
+2. **ワーカーノードのホストカーネルおよび Kubernetes Control Plane**（`kube-apiserver`、`etcd`、`containerd.sock`）
+3. **インシデント調査の根拠となる監査ログと揮発性フォレンジック証跡の完全性（Integrity）**
+
+---
+
+## 2. Trust Boundaries（信頼境界）
+
+```mermaid
+flowchart LR
+    EXT["Untrusted Internet"] -->|TB-1: TLSv1.3 / Gateway API| POD["App Pod (Assumed Breach Zone)"]
+    POD -.->|TB-2: Cilium eBPF & NetPol| IMDS["Cloud IMDS (169.254.169.254) / K8s API"]
+    POD -.->|TB-3: PSA restricted / Seccomp / RO-RootFS| NODE["Worker Host Kernel & containerd"]
+    FALCO["Falco + Go Quarantine Controller"] -->|TB-4: Cross-Account IAM & KMS| AUDIT["Security Audit Account (222222222222) S3 WORM"]
+```
+
+| 信頼境界 | 境界をまたぐ通信・操作 | 適用する主要セキュリティ制御 |
+|---|---|---|
+| **TB-1: Edge → Cluster** | 外部 HTTPS トラフィック | Gateway API TLS 終端、カナリア重み制御、最小公開ポート |
+| **TB-2: Pod → Network / Cloud API** | Pod からの東西通信・外向き通信・IMDS / K8s API 呼び出し | Cilium `default-deny`、`169.254.169.254/32` 遮断、AWS IMDSv2（hop-limit 1）、`automountServiceAccountToken: false` |
+| **TB-3: Container → Host Kernel** | システムコール・ファイルシステム・特権昇格試行 | PSA `restricted`、`runAsNonRoot`、`readOnlyRootFilesystem: true`、`capabilities.drop: ["ALL"]`、`seccompProfile: RuntimeDefault` |
+| **TB-4: Workload → Security Audit** | 監査ログ・隔離時フォレンジック証跡の退避 | AWS マルチアカウント分離、S3 Object Lock (WORM)、クロスアカウント KMS（Confused Deputy 対策条件付き） |
+
+---
+
+## 3. MITRE ATT&CK (Containers & Cloud) 防御マトリクス
+
+| ATT&CK ID | 脅威シナリオ | Prevent（事前阻止） | Contain（被害封じ込め） | Detect & Respond（検知・自動隔離・証跡保全） |
+|---|---|---|---|---|
+| **T1610 / T1525**<br>Deploy Container / Implant Image | 未検証・脆弱イメージ、`:latest` タグ、特権マニフェストのデプロイ | GitHub Actions で `gosec` / `govulncheck` / Trivy 検査、SPDX SBOM 生成、ダイジェスト固定。K8s 標準 **`ValidatingAdmissionPolicy` (CEL)** で違反 Pod を API Server 入口で拒否 | Namespace 単位の PSA `restricted` enforce | Kubernetes Audit Log（`omitStages` 最適化済み）で拒否・変更イベントを記録 |
+| **T1552.005 / T1528**<br>Cloud Instance Metadata API / Token Theft | SSRF 経由での EC2 IMDS クレデンシャル窃取、Pod 内 SA トークン悪用 | EC2 で IMDSv2 強制（`http_tokens = required`）、デフォルト SA の `automountServiceAccountToken: false` | **Cilium Egress NetworkPolicy** で `169.254.169.254/32` および未許可外部通信を完全遮断。必要 Pod のみ短命 Projected SA Token を使用 | 遮断された Egress フローの観測（Hubble / Cilium）と GameDay E2E アサーションで常時検証 |
+| **T1059 / T1003**<br>Exec in Container / Credential Access | RCE によるシェル起動、`/etc/shadow` 等の機密ファイル読み取り、マルウェア設置 | Distroless ベースイメージ採用（シェル非同梱） | `readOnlyRootFilesystem: true` によりバイナリ設置・改ざんを阻止 | **Falco** がシェル起動・機密読取をミリ秒検知 → **Go 製 Quarantine Controller** が Pod を削除せず `quarantine=isolated` ラベルを付与し通信を即時遮断 |
+| **T1611**<br>Escape to Host | 特権コンテナや `/dev/mem`・ランタイムソケット悪用によるホスト脱出 | `privileged: false`、`allowPrivilegeEscalation: false`、hostPath 禁止、`containerd.sock` `root:root` 権限固定 | 全 Linux Capabilities Drop ＋ `RuntimeDefault` Seccomp | Falco ルールで `/dev/mem` アクセスや異常 syscall を Critical 検知し即時ネットワーク隔離 |
+| **T1070**<br>Indicator Removal | 侵入後に攻撃者が監査ログや Pod 痕跡を削除して証拠隠滅を図る | Organizations **SCP** で CloudTrail 停止・ログ削除を禁止 | 侵害 Pod を `delete` せずラベル隔離するためメモリ・`/proc` 証跡が温存される | 隔離と同時に Pod スナップショット JSON を別アカウント（`222222222222`）の **S3 Object Lock (WORM)** へ退避 |
+| **T1078.004**<br>Cloud Accounts / Static Key Leak | CI/CD からの長期 IAM アクセスキー漏洩、クロスアカウント Confused Deputy | 静的 IAM キー完全廃止（GitHub Actions **OIDC Federation**） | IAM Role Permission Boundary ＋ KMS Key Policy で `aws:SourceAccount` / `aws:SourceArn` を強制 | CloudTrail 異常 AssumeRole 監査 ＋ `terraform test` (`expect_failures`) によるポリシー逸脱の CI ブロック |
+
+---
+
+## 4. セキュリティ自動化の「悪用・誤爆（Self-Inflicted DoS）」に対する脅威分析
+
+自動隔離機構（SOAR / Auto-Remediation）を導入する際、**「攻撃者が偽のアラートを送りつけて本番の正常 Pod やシステムコンポーネントをすべて隔離させ、サービス全断（DoS）を引き起こすリスク」** が新たな攻撃面になります。
+
+本プラットフォームでは、`internal/policy` パッケージ（Go）で以下の3重ガードレールを強制します。
+
+1. **定数時間 HMAC-SHA256 署名検証（`crypto/hmac.Equal`）**: 共有シークレットを知らない第三者や侵害済み一般 Pod からの偽装 Webhook を拒否し、タイミング攻撃を防止。
+2. **タイムスタンプ・リプレイウィンドウ検査（±5分）**: 過去にキャプチャされた正規 Webhook ペイロードの再送（Replay Attack）を拒否。
+3. **Blast-Radius Critical Namespace 保護リスト**: `kube-system`、`kube-public`、`kube-node-lease`、`cilium`、`falco`、`aegis-system`、`gatekeeper-system` に対する自動隔離をコードレベルでハードブロックし、クラスタ自身の自壊を防止（Critical アラート記録のみ実行）。

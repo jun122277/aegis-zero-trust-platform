@@ -1,0 +1,101 @@
+name: CI Security & Go Verification
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  go-security-and-tests:
+    name: Go Race Tests, Static Analysis & govulncheck
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go 1.23
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.23.x"
+
+      - name: Verify gofmt formatting
+        run: |
+          DIFF="$(gofmt -s -d .)"
+          if [ -n "$DIFF" ]; then
+            echo "::error::Files are not gofmt-formatted:"
+            echo "$DIFF"
+            exit 1
+          fi
+
+      - name: Run go vet static analysis
+        run: go vet ./...
+
+      - name: Run unit tests with race detector & coverage
+        run: |
+          go test -race -v -coverprofile=coverage.out ./...
+          COV_SUMMARY="$(go tool cover -func=coverage.out)"
+          echo "$COV_SUMMARY"
+          TOTAL_COV="$(echo "$COV_SUMMARY" | awk '/^total:/ {print $3}')"
+          echo "TOTAL_COV=$TOTAL_COV" >> "$GITHUB_ENV"
+          {
+            echo "## Security Policy Engine Verification"
+            echo "- **Race Detector (`go test -race`)**: Passed"
+            echo "- **Total Statement Coverage**: \`$TOTAL_COV\`"
+            echo '```text'
+            echo "$COV_SUMMARY"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Run govulncheck vulnerability scan
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@latest
+          govulncheck ./...
+
+      - name: Run gosec AST security scanner
+        run: |
+          go install github.com/securego/gosec/v2/cmd/gosec@latest
+          gosec -quiet ./...
+
+      - name: Post automated DevSecOps verification comment on PR
+        if: github.event_name == 'pull_request'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const cov = process.env.TOTAL_COV || 'N/A';
+            const body = [
+              '### 🛡️ Aegis DevSecOps CI Gate — Passed',
+              '',
+              '| Security / Quality Check | Result | Detail |',
+              '|---|---|---|',
+              '| `gofmt -s` & `go vet` | ✅ Passed | Idiomatic Go AST & static checks clean |',
+              '| `go test -race -cover` | ✅ Passed | Coverage: **`' + cov + '`** (HMAC replay & blast-radius guards) |',
+              '| `gosec` (SAST) | ✅ Passed | 0 high/medium AST security findings |',
+              '| `govulncheck` | ✅ Passed | 0 known Go stdlib/module CVEs |'
+            ].join('\n');
+
+            const { data: comments } = await github.rest.issues.listComments({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+            });
+            const existing = comments.find(c => c.body && c.body.includes('Aegis DevSecOps CI Gate'));
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                comment_id: existing.id,
+                body,
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.issue.number,
+                body,
+              });
+            }
