@@ -106,6 +106,9 @@ resource "aws_kms_alias" "audit" {
   target_key_id = aws_kms_key.audit.key_id
 }
 
+# Creating an S3 bucket with object_lock_enabled = true permanently enables
+# S3 Versioning at the storage layer (PutBucketVersioning is redundant and
+# triggers 409 InvalidBucketState on strict Object Lock state machines).
 resource "aws_s3_bucket" "worm" {
   bucket              = var.bucket_name
   object_lock_enabled = true
@@ -126,14 +129,6 @@ resource "aws_s3_bucket_public_access_block" "worm" {
   block_public_policy     = true
   ignore_public_acls      = true
   restrict_public_buckets = true
-}
-
-resource "aws_s3_bucket_versioning" "worm" {
-  bucket = aws_s3_bucket.worm.id
-
-  versioning_configuration {
-    status = "Enabled"
-  }
 }
 
 resource "aws_s3_bucket_server_side_encryption_configuration" "worm" {
@@ -157,8 +152,6 @@ resource "aws_s3_bucket_object_lock_configuration" "worm" {
       days = var.retention_days
     }
   }
-
-  depends_on = [aws_s3_bucket_versioning.worm]
 }
 
 data "aws_iam_policy_document" "worm_bucket_policy" {
