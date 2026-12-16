@@ -100,13 +100,13 @@ jobs:
       - name: Verify Terraform canonical formatting
         run: terraform fmt -check -recursive infra/
 
-      - name: Run Trivy IaC misconfiguration scan (HIGH/CRITICAL gate)
-        uses: aquasecurity/trivy-action@0.28.0
-        with:
-          scan-type: "config"
-          scan-ref: "infra/"
-          severity: "HIGH,CRITICAL"
-          exit-code: "1"
+      - name: Run Trivy IaC misconfiguration scan (isolated read-only container)
+        run: |
+          docker run --rm \
+            -v "${GITHUB_WORKSPACE}:/work:ro" \
+            -w /work \
+            ghcr.io/aquasecurity/trivy:0.58.1 \
+            config --severity HIGH,CRITICAL --exit-code 1 infra/
 
       - name: Configure LocalStack virtual-hosted S3 DNS & multi-account AWS profiles
         run: |
