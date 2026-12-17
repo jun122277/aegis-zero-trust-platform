@@ -54,6 +54,20 @@ flowchart TB
 3. **無停止 State 分割（`0 to destroy`）と Policy-as-Code（Terraform）**
    - LocalStack マルチアカウント環境と実 AWS の双方で `.tf` を1行も書き換えずに動作する純粋な HCL 構成を取り、`moved` / `removed` / `check` ブロックおよび `terraform test` で非破壊運用を保証します。
 
+## Repository Structure
+
+```text
+aegis-zero-trust-platform/
+├── docs/
+│   ├── threat-model.md               # MITRE ATT&CK (Containers & Cloud) 多層防御マトリクス
+│   └── adr/                          # Architecture Decision Records (ADR-0001〜)
+├── infra/
+│   ├── modules/worm-audit-vault/     # 一方向暗号化 KMS + S3 Object Lock (WORM) + terraform test
+│   └── envs/security-audit/          # 監査専用アカウント (222222222222) ルート環境 & check アサーション
+└── internal/
+    └── policy/                       # Go: リプレイ耐性 HMAC 検証 & Critical Namespace 誤隔離防止ガード
+```
+
 ## Documentation & Design Records
 
 - [Threat Model (MITRE ATT&CK Coverage Matrix)](docs/threat-model.md)
