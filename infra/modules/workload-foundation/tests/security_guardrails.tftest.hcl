@@ -33,8 +33,13 @@ run "plan_private_imdsv2_encrypted_instance" {
   }
 
   assert {
-    condition     = aws_instance.workload.associate_public_ip_address == false && aws_subnet.private.map_public_ip_on_launch == false
-    error_message = "The workload subnet and instance must not assign public IPv4 addresses."
+    condition     = aws_subnet.private.map_public_ip_on_launch == false && aws_network_interface.workload.subnet_id == aws_subnet.private.id
+    error_message = "The workload must attach through the private subnet interface, and the subnet must not auto-assign public IPv4 addresses."
+  }
+
+  assert {
+    condition     = length(aws_instance.workload.network_interface) == 1 && aws_instance.workload.network_interface[0].network_interface_id == aws_network_interface.workload.id && aws_instance.workload.network_interface[0].device_index == 0
+    error_message = "The workload instance must use the dedicated private ENI as its primary interface."
   }
 
   assert {

@@ -54,7 +54,7 @@ flowchart TB
 3. **無停止 State 分割（`0 to destroy`）と Policy-as-Code（Terraform）**
    - LocalStack マルチアカウント環境と実 AWS の双方で `.tf` を1行も書き換えずに動作する純粋な HCL 構成を取り、`moved` / `removed` / `check` ブロックおよび `terraform test` で非破壊運用を保証します。
 4. **初期Workload基盤のネットワーク境界とIMDSv2強制**
-   - 初期StateはInternet Gateway・NAT・default routeを持たないprivate VPCとし、public IPなし・ingress/egressなしのsecurity group、IMDSv2必須（hop limit 1）、暗号化root volumeをLocalStack Student CIのEC2 APIでapplyします。次の段階で管理経路と明示的egressを設計し、その後にStateを分割します。
+   - 初期StateはInternet Gateway・NAT・default routeを持たないprivate VPCとし、専用private ENI経由でEC2を接続します。public IPなし・ingress/egressなしのsecurity group、IMDSv2必須（hop limit 1）、暗号化root volumeをLocalStack Student CIのEC2 APIでapplyします。次の段階で管理経路と明示的egressを設計し、その後にStateを分割します。
 
 ## Repository Structure
 

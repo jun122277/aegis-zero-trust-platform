@@ -58,12 +58,25 @@ resource "aws_security_group" "workload" {
   })
 }
 
+resource "aws_network_interface" "workload" {
+  subnet_id       = aws_subnet.private.id
+  security_groups = [aws_security_group.workload.id]
+  description     = "Private primary interface for the isolated workload instance."
+
+  tags = merge(local.common_tags, {
+    Name = "${var.name_prefix}-primary-eni"
+  })
+}
+
 resource "aws_instance" "workload" {
-  ami                         = var.instance_ami_id
-  instance_type               = var.instance_type
-  subnet_id                   = aws_subnet.private.id
-  vpc_security_group_ids      = [aws_security_group.workload.id]
-  associate_public_ip_address = false
+  ami           = var.instance_ami_id
+  instance_type = var.instance_type
+
+  network_interface {
+    network_interface_id  = aws_network_interface.workload.id
+    device_index          = 0
+    delete_on_termination = false
+  }
 
   metadata_options {
     http_endpoint               = "enabled"

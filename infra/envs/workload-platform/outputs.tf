@@ -8,6 +8,11 @@ output "private_subnet_id" {
   value       = module.workload_foundation.private_subnet_id
 }
 
+output "workload_network_interface_id" {
+  description = "ID of the workload instance's dedicated private primary network interface."
+  value       = module.workload_foundation.network_interface_id
+}
+
 output "workload_instance_id" {
   description = "Hardened workload instance ID."
   value       = module.workload_foundation.instance_id

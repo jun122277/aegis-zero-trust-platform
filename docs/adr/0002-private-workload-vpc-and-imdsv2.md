@@ -13,6 +13,7 @@ The platform needs a concrete AWS foundation that demonstrates the SAP, Terrafor
 - Start with one Terraform root state containing the Workload VPC, private subnet, route table, security group, and one EC2 workload instance. This keeps the first deployment reviewable; a later migration can split the state with a reviewed `removed`/`import` or `moved` workflow.
 - Do not create an Internet Gateway, NAT gateway, public IPv4 assignment, or default route in this baseline.
 - Start the workload security group with no ingress or egress rules. Add explicit service paths only when the application and management design require them.
+- Create a dedicated network interface in the private subnet and attach it as the EC2 primary interface. This avoids requesting a public IPv4 association at instance launch and makes the private network attachment explicit.
 - Require IMDSv2 (`HttpTokens=required`), use hop limit 1, disable instance metadata tags, and encrypt the root EBS volume.
 - Keep the AMI as an input. The default AMI ID is a LocalStack fixture and must be replaced by an approved, region-specific AMI before use in AWS.
 

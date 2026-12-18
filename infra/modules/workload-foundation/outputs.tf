@@ -13,6 +13,11 @@ output "security_group_id" {
   value       = aws_security_group.workload.id
 }
 
+output "network_interface_id" {
+  description = "ID of the private primary network interface attached to the workload instance."
+  value       = aws_network_interface.workload.id
+}
+
 output "instance_id" {
   description = "ID of the hardened workload instance."
   value       = aws_instance.workload.id
