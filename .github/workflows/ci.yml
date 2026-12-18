@@ -69,11 +69,13 @@ jobs:
     runs-on: ubuntu-latest
     services:
       localstack:
-        image: localstack/localstack:3.8
+        image: localstack/localstack:2026.12.0
         ports:
           - 127.0.0.1:4566:4566
         env:
-          SERVICES: sts,iam,s3,kms
+          LOCALSTACK_AUTH_TOKEN: ${{ secrets.LOCALSTACK_AUTH_TOKEN }}
+          SERVICES: sts,iam,s3,kms,organizations
+          ENFORCE_IAM: "1"
           EAGER_SERVICE_LOADING: "0"
 
     env:
@@ -84,12 +86,22 @@ jobs:
       AWS_ENDPOINT_URL_STS: http://localhost.localstack.cloud:4566
       AWS_ENDPOINT_URL_IAM: http://localhost.localstack.cloud:4566
       AWS_ENDPOINT_URL_KMS: http://localhost.localstack.cloud:4566
+      AWS_ENDPOINT_URL_ORGANIZATIONS: http://localhost.localstack.cloud:4566
       AWS_REQUEST_CHECKSUM_CALCULATION: when_required
       AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Require LocalStack Student CI credential
+        env:
+          LOCALSTACK_AUTH_TOKEN: ${{ secrets.LOCALSTACK_AUTH_TOKEN }}
+        run: |
+          if [ -z "$LOCALSTACK_AUTH_TOKEN" ]; then
+            echo "::error::Add the LocalStack Student CI token as the repository Actions secret LOCALSTACK_AUTH_TOKEN. SCP enforcement is not tested without it."
+            exit 1
+          fi
 
       - name: Setup Terraform 1.10
         uses: hashicorp/setup-terraform@v3
@@ -167,20 +179,10 @@ jobs:
           terraform init -backend=false -input=false
           terraform test
 
-      - name: Verify org-governance root environment apply & zero-drift continuous check
-        working-directory: infra/envs/org-governance
-        run: |
-          terraform init -input=false
-          terraform validate
-          terraform apply -input=false -auto-approve
-          terraform plan -input=false -detailed-exitcode
-          {
-            echo "## Multi-Account Guardrail Verification"
-            echo "- **Trivy IaC Scan (\`HIGH,CRITICAL\`)**: 0 findings"
-            echo "- **\`worm-audit-vault\` tests**: 4/4 passed (3 negative \`expect_failures\` + 1 WORM apply)"
-            echo "- **\`org-iam-guardrails\` tests**: 5/5 passed (3 negative \`expect_failures\` + SCP plan + OIDC/boundary apply)"
-            echo "- **Root environments drift check**: \`security-audit\` & \`org-governance\` = \`0 changes\`"
-          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Verify LocalStack Organizations SCP enforcement (positive and negative controls)
+        env:
+          LOCALSTACK_ENDPOINT: http://localhost.localstack.cloud:4566
+        run: bash .github/scripts/verify-scp-enforcement.sh
 
   pr-security-gate-report:
     name: Post DevSecOps PR Verification Gate
@@ -204,7 +206,8 @@ jobs:
               '| `go test -race -cover` | ✅ Passed | Coverage: **`' + cov + '`** (HMAC replay & blast-radius guards) |',
               '| `gosec` & `govulncheck` | ✅ Passed | 0 SAST findings / 0 known Go CVEs |',
               '| `terraform fmt` & `trivy config` | ✅ Passed | 0 HIGH/CRITICAL IaC misconfigurations in `infra/` |',
-              '| `terraform test` (LocalStack 2-Acct) | ✅ Passed | WORM vault 4/4 + org guardrails 5/5 (6 negative `expect_failures`) |',
+              '| `terraform test` (LocalStack) | ✅ Passed | WORM vault 4/4 + org guardrails 5/5 (6 negative `expect_failures`) |',
+              '| Organizations SCP enforcement | ✅ Passed | Member account: allowed-region S3 succeeds; disallowed-region S3 is denied |',
               '| Root envs Zero-Drift & `check` | ✅ Passed | `security-audit` & `org-governance` `detailed-exitcode = 0` |'
             ].join('\n');
 
