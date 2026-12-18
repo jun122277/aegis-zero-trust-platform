@@ -225,11 +225,6 @@ jobs:
           terraform apply -input=false -auto-approve
           terraform plan -input=false -detailed-exitcode
 
-      - name: Capture LocalStack diagnostics after a failed integration step
-        if: failure()
-        run: |
-          docker logs --tail 300 aegis-localstack 2>&1 | grep -E 'ec2|ERROR|Exception' | tail -n 120 || true
-
       - name: Verify LocalStack Organizations SCP enforcement (positive and negative controls)
         env:
           LOCALSTACK_ENDPOINT: http://localhost.localstack.cloud:4566
