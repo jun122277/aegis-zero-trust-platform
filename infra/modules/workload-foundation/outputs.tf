@@ -15,10 +15,7 @@ output "security_group_id" {
 
 output "workload_security_group_ids" {
   description = "Explicitly managed closed security groups attached to the workload ENI."
-  value = [
-    aws_security_group.workload.id,
-    aws_default_security_group.workload.id,
-  ]
+  value       = local.workload_security_group_ids
 }
 
 output "network_interface_id" {

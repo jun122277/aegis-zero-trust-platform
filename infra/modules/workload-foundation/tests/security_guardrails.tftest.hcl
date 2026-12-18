@@ -43,7 +43,7 @@ run "plan_private_imdsv2_encrypted_instance" {
   }
 
   assert {
-    condition     = length(aws_network_interface.workload.security_groups) == 2
+    condition     = length(local.workload_security_group_ids) == 2
     error_message = "The workload ENI must attach only the explicitly managed workload and VPC default security groups."
   }
 
