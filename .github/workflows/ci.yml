@@ -77,6 +77,7 @@ jobs:
       AWS_ENDPOINT_URL_IAM: http://localhost.localstack.cloud:4566
       AWS_ENDPOINT_URL_KMS: http://localhost.localstack.cloud:4566
       AWS_ENDPOINT_URL_ORGANIZATIONS: http://localhost.localstack.cloud:4566
+      AWS_ENDPOINT_URL_EC2: http://localhost.localstack.cloud:4566
       AWS_REQUEST_CHECKSUM_CALCULATION: when_required
       AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
 
@@ -89,15 +90,16 @@ jobs:
           LOCALSTACK_AUTH_TOKEN: ${{ secrets.LOCALSTACK_AUTH_TOKEN }}
         run: |
           if [ -z "$LOCALSTACK_AUTH_TOKEN" ]; then
-            echo "::error::Add the LocalStack Student CI token as the repository Actions secret LOCALSTACK_AUTH_TOKEN. SCP enforcement is not tested without it."
+            echo "::error::Add the LocalStack Student CI token as the repository Actions secret LOCALSTACK_AUTH_TOKEN. LocalStack integration tests are not run without it."
             exit 1
           fi
 
           docker run --detach --name aegis-localstack \
             --publish 127.0.0.1:4566:4566 \
             --env LOCALSTACK_AUTH_TOKEN \
-            --env SERVICES=sts,iam,s3,kms,organizations \
+            --env SERVICES=sts,iam,s3,kms,organizations,ec2 \
             --env ENFORCE_IAM=1 \
+            --env EC2_VM_MANAGER=mock \
             --env EAGER_SERVICE_LOADING=0 \
             localstack/localstack:2026.12.0
 
@@ -172,6 +174,23 @@ jobs:
           EOF
           chmod 600 ~/.aws/credentials ~/.aws/config
 
+      - name: Register disposable AMI fixture for EC2 mock manager
+        run: |
+          AMI_ID="$(aws ec2 register-image \
+            --name "aegis-ci-${GITHUB_RUN_ID}" \
+            --description "Disposable LocalStack EC2 mock fixture; not an AWS image" \
+            --image-location "aegis-ci/mock-fixture.manifest.xml" \
+            --query ImageId \
+            --output text)"
+
+          if [[ ! "$AMI_ID" =~ ^ami-[a-f0-9]+$ ]]; then
+            echo "::error::LocalStack did not register a valid synthetic AMI ID: $AMI_ID"
+            exit 1
+          fi
+
+          echo "TF_VAR_instance_ami_id=$AMI_ID" >> "$GITHUB_ENV"
+          aws ec2 describe-images --image-ids "$AMI_ID" --query 'Images[0].ImageId' --output text
+
       - name: Run terraform test (3 expect_failures guardrails + LocalStack WORM apply)
         working-directory: infra/modules/worm-audit-vault
         run: |
@@ -191,6 +210,20 @@ jobs:
         run: |
           terraform init -backend=false -input=false
           terraform test
+
+      - name: Run terraform test (workload-foundation - reject IMDSv1 and insecure network defaults)
+        working-directory: infra/modules/workload-foundation
+        run: |
+          terraform init -backend=false -input=false
+          terraform test
+
+      - name: Apply Workload VPC and IMDSv2-only EC2 baseline & verify zero drift
+        working-directory: infra/envs/workload-platform
+        run: |
+          terraform init -input=false
+          terraform validate
+          terraform apply -input=false -auto-approve
+          terraform plan -input=false -detailed-exitcode
 
       - name: Verify LocalStack Organizations SCP enforcement (positive and negative controls)
         env:
@@ -223,9 +256,10 @@ jobs:
               '| `go test -race -cover` | ✅ Passed | Coverage: **`' + cov + '`** (HMAC replay & blast-radius guards) |',
               '| `gosec` & `govulncheck` | ✅ Passed | 0 SAST findings / 0 known Go CVEs |',
               '| `terraform fmt` & `trivy config` | ✅ Passed | 0 HIGH/CRITICAL IaC misconfigurations in `infra/` |',
-              '| `terraform test` (LocalStack) | ✅ Passed | WORM vault 4/4 + org guardrails 5/5 (6 negative `expect_failures`) |',
+              '| `terraform test` (LocalStack) | ✅ Passed | WORM 4/4 + org guardrails 5/5 + workload foundation 2/2 (7 negative `expect_failures`) |',
+              '| Workload VPC & EC2 | ✅ Passed | IMDSv1 negative test + private network, encrypted root volume, and EC2 apply/zero-drift |',
               '| Organizations SCP enforcement | ✅ Passed | Member account: allowed-region S3 succeeds; disallowed-region S3 is denied |',
-              '| Root envs Zero-Drift & `check` | ✅ Passed | `security-audit` & `org-governance` `detailed-exitcode = 0` |'
+              '| Root envs Zero-Drift & `check` | ✅ Passed | `security-audit`, `org-governance`, and `workload-platform` `detailed-exitcode = 0` |'
             ].join('\n');
 
             const { data: comments } = await github.rest.issues.listComments({
