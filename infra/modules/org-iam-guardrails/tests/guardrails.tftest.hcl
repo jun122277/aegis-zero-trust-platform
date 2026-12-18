@@ -55,7 +55,8 @@ run "reject_wildcard_allowed_region" {
 }
 
 # ---------------------------------------------------------------------------
-# SCP: verified at plan time (AWS Organizations API is a LocalStack Pro feature).
+# SCP: policy content and target wiring are verified here; CI separately applies it
+# to a LocalStack Organizations member account and exercises IAM enforcement.
 # ---------------------------------------------------------------------------
 run "plan_scp_attachment_to_organization_root" {
   command = plan
