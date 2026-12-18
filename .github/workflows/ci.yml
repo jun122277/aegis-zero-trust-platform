@@ -202,6 +202,10 @@ jobs:
 
       - name: Apply Workload VPC and IMDSv2-only EC2 baseline & verify zero drift
         working-directory: infra/envs/workload-platform
+        env:
+          # The mock manager stores EC2 API metadata only; this synthetic AMI
+          # avoids coupling the CRUD test to LocalStack's Docker-backed AMI catalog.
+          TF_VAR_instance_ami_id: ami-12345678
         run: |
           terraform init -input=false
           terraform validate
