@@ -11,6 +11,8 @@ The CI job uses LocalStack Student to exercise the workload SCP against an Organ
 
 The workflow pins `localstack/localstack:2026.12.0`, enables `organizations`, and sets `ENFORCE_IAM=1`. LocalStack requires an auth token to activate the licensed service set. Keep the image tag pinned so a future emulator release does not silently change the CI environment.
 
+The workload foundation also enables EC2's Docker VM manager and mounts the runner's Docker socket into LocalStack. This lets Student CI create a Docker-backed EC2 instance without creating AWS resources. LocalStack removes the instance container when the CI job stops.
+
 ## What the CI check does
 
 The script `.github/scripts/verify-scp-enforcement.sh` creates a fresh Organizations instance and member account, enables the SCP policy type, and prepares an IAM user with an identity policy that allows `s3:CreateBucket`. Terraform applies the repository's rendered SCP to that member account. The check then verifies both sides of the guardrail:

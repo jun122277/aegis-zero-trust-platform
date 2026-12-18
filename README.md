@@ -22,7 +22,7 @@ flowchart TB
 
     subgraph AWS["2. Multi-Account AWS Foundation (Pure HCL / LocalStack Ready)"]
         subgraph WL["Workload Account (111111111111)"]
-            NET["Split State: network/ & workload/ (IMDSv2 enforced)"]
+            NET["Initial single state: private VPC + IMDSv2-only EC2 (split planned later)"]
         end
         subgraph SEC["Security Audit Account (222222222222)"]
             WORM["S3 Object Lock (WORM) + Cross-Account KMS CMK"]
@@ -53,6 +53,8 @@ flowchart TB
    - CloudTrail・Kubernetes Audit Log・隔離時のフォレンジック証跡を `security-audit` アカウント（`222222222222`）の S3 Object Lock（WORM）＋ Confused Deputy 対策済み KMS キーへ分離保管します。
 3. **無停止 State 分割（`0 to destroy`）と Policy-as-Code（Terraform）**
    - LocalStack マルチアカウント環境と実 AWS の双方で `.tf` を1行も書き換えずに動作する純粋な HCL 構成を取り、`moved` / `removed` / `check` ブロックおよび `terraform test` で非破壊運用を保証します。
+4. **初期Workload基盤のネットワーク境界とIMDSv2強制**
+   - 初期StateはInternet Gateway・NAT・default routeを持たないprivate VPCとし、public IPなし・ingress/egressなしのsecurity group、IMDSv2必須（hop limit 1）、暗号化root volumeをLocalStack Student CIでapplyします。次の段階で管理経路と明示的egressを設計し、その後にStateを分割します。
 
 ## Repository Structure
 
@@ -62,10 +64,14 @@ aegis-zero-trust-platform/
 │   ├── threat-model.md               # MITRE ATT&CK (Containers & Cloud) 多層防御マトリクス
 │   └── adr/                          # Architecture Decision Records (ADR-0001〜)
 ├── infra/
-│   ├── modules/worm-audit-vault/     # 一方向暗号化 KMS + S3 Object Lock (WORM) + terraform test
-│   ├── modules/org-iam-guardrails/   # SCP (監査停止/root/リージョン禁止) + GitHub OIDC + 権限昇格防止 Boundary
-│   ├── envs/security-audit/          # 監査専用アカウント (222222222222) ルート環境 & check アサーション
-│   └── envs/org-governance/          # Workload アカウント (111111111111) ガバナンス & SCP 5,120B 上限 check
+│   ├── modules/
+│   │   ├── worm-audit-vault/         # 一方向暗号化 KMS + S3 Object Lock (WORM) + terraform test
+│   │   ├── org-iam-guardrails/       # SCP + GitHub OIDC + 権限昇格防止 Boundary
+│   │   └── workload-foundation/      # no-ingress/egress VPC + IMDSv2 + encrypted EBS
+│   └── envs/
+│       ├── security-audit/           # 監査専用アカウント (222222222222) ルート環境 & check アサーション
+│       ├── org-governance/           # Workload ガバナンス & SCP 5,120B 上限 check
+│       └── workload-platform/        # 初期single state: private VPC + IMDSv2 EC2 baseline
 └── internal/
     └── policy/                       # Go: リプレイ耐性 HMAC 検証 & Critical Namespace 誤隔離防止ガード
 ```
@@ -74,3 +80,4 @@ aegis-zero-trust-platform/
 
 - [Threat Model (MITRE ATT&CK Coverage Matrix)](docs/threat-model.md)
 - [ADR-0001: マルチアカウント WORM 監査ログ隔離と「Pod を殺さない」自動ネットワーク隔離アーキテクチャ](docs/adr/0001-multi-account-worm-audit-and-no-kill-quarantine.md)
+- [ADR-0002: Private Workload VPC and IMDSv2-only compute](docs/adr/0002-private-workload-vpc-and-imdsv2.md)

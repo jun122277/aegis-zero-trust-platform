@@ -1,0 +1,23 @@
+# ADR-0002: Private Workload VPC and IMDSv2-only compute
+
+- **Status:** Accepted
+- **Date:** 2026-12-19
+- **Issue:** [#9](https://github.com/jun122277/aegis-zero-trust-platform/issues/9)
+
+## Context
+
+The platform needs a concrete AWS foundation that demonstrates the SAP, Terraform, and CKS security decisions behind the repository. The first Workload state should make its network boundary and instance metadata policy visible before the later non-destructive network/workload state split.
+
+## Decision
+
+- Start with one Terraform root state containing the Workload VPC, private subnet, route table, security group, and one EC2 workload instance. This keeps the first deployment reviewable; a later migration can split the state with a reviewed `removed`/`import` or `moved` workflow.
+- Do not create an Internet Gateway, NAT gateway, public IPv4 assignment, or default route in this baseline.
+- Start the workload security group with no ingress or egress rules. Add explicit service paths only when the application and management design require them.
+- Require IMDSv2 (`HttpTokens=required`), use hop limit 1, disable instance metadata tags, and encrypt the root EBS volume.
+- Keep the AMI as an input. The default AMI ID is a LocalStack fixture and must be replaced by an approved, region-specific AMI before use in AWS.
+
+## Consequences
+
+- The instance is intentionally isolated and is not remotely manageable in this first PR. A later change must choose a controlled administration path, such as SSM interface endpoints and a least-privilege instance profile, before allowing egress.
+- CI uses LocalStack's Docker VM manager to provision the API resources and inspect the requested metadata options. LocalStack documents that its EC2 metadata service can fall back to IMDSv1 when a request omits the token header; therefore this CI check does not claim to prove AWS runtime rejection of IMDSv1. The Terraform validation and an AWS sandbox runtime check remain separate evidence.
+- Keeping one root state now makes the later state split a deliberate migration exercise with an explicit zero-destroy proof.
