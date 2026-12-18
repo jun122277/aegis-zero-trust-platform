@@ -67,16 +67,6 @@ jobs:
   terraform-multiaccount-security:
     name: Terraform Trivy IaC & LocalStack Multi-Account Guardrail Tests
     runs-on: ubuntu-latest
-    services:
-      localstack:
-        image: localstack/localstack:2026.12.0
-        ports:
-          - 127.0.0.1:4566:4566
-        env:
-          LOCALSTACK_AUTH_TOKEN: ${{ secrets.LOCALSTACK_AUTH_TOKEN }}
-          SERVICES: sts,iam,s3,kms,organizations
-          ENFORCE_IAM: "1"
-          EAGER_SERVICE_LOADING: "0"
 
     env:
       AWS_DEFAULT_REGION: us-east-1
@@ -94,7 +84,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Require LocalStack Student CI credential
+      - name: Start authenticated LocalStack Student with SCP enforcement
         env:
           LOCALSTACK_AUTH_TOKEN: ${{ secrets.LOCALSTACK_AUTH_TOKEN }}
         run: |
@@ -102,6 +92,29 @@ jobs:
             echo "::error::Add the LocalStack Student CI token as the repository Actions secret LOCALSTACK_AUTH_TOKEN. SCP enforcement is not tested without it."
             exit 1
           fi
+
+          docker run --detach --name aegis-localstack \
+            --publish 127.0.0.1:4566:4566 \
+            --env LOCALSTACK_AUTH_TOKEN \
+            --env SERVICES=sts,iam,s3,kms,organizations \
+            --env ENFORCE_IAM=1 \
+            --env EAGER_SERVICE_LOADING=0 \
+            localstack/localstack:2026.12.0
+
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:4566/_localstack/health >/dev/null; then
+              echo "LocalStack is healthy."
+              exit 0
+            fi
+            if [ "$(docker inspect --format='{{.State.Running}}' aegis-localstack 2>/dev/null || true)" != "true" ]; then
+              docker logs aegis-localstack
+              exit 1
+            fi
+            sleep 1
+          done
+          docker logs aegis-localstack
+          echo "::error::Timed out waiting for LocalStack Student to become healthy."
+          exit 1
 
       - name: Setup Terraform 1.10
         uses: hashicorp/setup-terraform@v3
@@ -183,6 +196,10 @@ jobs:
         env:
           LOCALSTACK_ENDPOINT: http://localhost.localstack.cloud:4566
         run: bash .github/scripts/verify-scp-enforcement.sh
+
+      - name: Stop LocalStack
+        if: always()
+        run: docker rm --force aegis-localstack || true
 
   pr-security-gate-report:
     name: Post DevSecOps PR Verification Gate
