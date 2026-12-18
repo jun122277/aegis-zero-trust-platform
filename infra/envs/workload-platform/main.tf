@@ -33,6 +33,11 @@ check "network_and_compute_security_invariants" {
   }
 
   assert {
+    condition     = module.workload_foundation.network_interface_subnet_id == module.workload_foundation.private_subnet_id
+    error_message = "Continuous check failed: workload EC2's primary network interface must remain in the private subnet."
+  }
+
+  assert {
     condition     = module.workload_foundation.root_volume_encrypted
     error_message = "Continuous check failed: workload EC2 root volume must be encrypted."
   }

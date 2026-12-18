@@ -18,6 +18,11 @@ output "network_interface_id" {
   value       = aws_network_interface.workload.id
 }
 
+output "network_interface_subnet_id" {
+  description = "Subnet hosting the workload instance's primary network interface."
+  value       = aws_network_interface.workload.subnet_id
+}
+
 output "instance_id" {
   description = "ID of the hardened workload instance."
   value       = aws_instance.workload.id
