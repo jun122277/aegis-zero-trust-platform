@@ -58,10 +58,20 @@ resource "aws_security_group" "workload" {
   })
 }
 
+resource "aws_default_security_group" "workload" {
+  vpc_id = aws_vpc.workload.id
+
+  ingress = []
+  egress  = []
+}
+
 resource "aws_network_interface" "workload" {
-  subnet_id       = aws_subnet.private.id
-  security_groups = [aws_security_group.workload.id]
-  description     = "Private primary interface for the isolated workload instance."
+  subnet_id = aws_subnet.private.id
+  security_groups = [
+    aws_security_group.workload.id,
+    aws_default_security_group.workload.id,
+  ]
+  description = "Private primary interface for the isolated workload instance."
 
   tags = merge(local.common_tags, {
     Name = "${var.name_prefix}-primary-eni"

@@ -38,6 +38,11 @@ check "network_and_compute_security_invariants" {
   }
 
   assert {
+    condition     = length(module.workload_foundation.workload_security_group_ids) == 2
+    error_message = "Continuous check failed: workload ENI must attach only the two explicitly managed, closed security groups."
+  }
+
+  assert {
     condition     = module.workload_foundation.root_volume_encrypted
     error_message = "Continuous check failed: workload EC2 root volume must be encrypted."
   }

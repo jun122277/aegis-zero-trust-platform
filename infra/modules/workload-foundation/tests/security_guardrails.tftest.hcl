@@ -43,6 +43,11 @@ run "plan_private_imdsv2_encrypted_instance" {
   }
 
   assert {
+    condition     = length(aws_network_interface.workload.security_groups) == 2
+    error_message = "The workload ENI must attach only the explicitly managed workload and VPC default security groups."
+  }
+
+  assert {
     condition     = aws_instance.workload.root_block_device[0].encrypted && aws_instance.workload.root_block_device[0].delete_on_termination
     error_message = "The root volume must be encrypted and deleted with the instance."
   }
@@ -50,5 +55,10 @@ run "plan_private_imdsv2_encrypted_instance" {
   assert {
     condition     = length(aws_security_group.workload.ingress) == 0 && length(aws_security_group.workload.egress) == 0
     error_message = "The workload security group must start with no ingress or egress rules."
+  }
+
+  assert {
+    condition     = length(aws_default_security_group.workload.ingress) == 0 && length(aws_default_security_group.workload.egress) == 0
+    error_message = "The VPC default security group must be managed with no ingress or egress rules."
   }
 }
