@@ -96,13 +96,10 @@ jobs:
 
           docker run --detach --name aegis-localstack \
             --publish 127.0.0.1:4566:4566 \
-            --volume /var/run/docker.sock:/var/run/docker.sock \
-            --group-add "$(stat -c '%g' /var/run/docker.sock)" \
             --env LOCALSTACK_AUTH_TOKEN \
             --env SERVICES=sts,iam,s3,kms,organizations,ec2 \
             --env ENFORCE_IAM=1 \
-            --env EC2_VM_MANAGER=docker \
-            --env EC2_REMOVE_CONTAINERS=1 \
+            --env EC2_VM_MANAGER=mock \
             --env EAGER_SERVICE_LOADING=0 \
             localstack/localstack:2026.12.0
 
