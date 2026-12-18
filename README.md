@@ -63,7 +63,9 @@ aegis-zero-trust-platform/
 │   └── adr/                          # Architecture Decision Records (ADR-0001〜)
 ├── infra/
 │   ├── modules/worm-audit-vault/     # 一方向暗号化 KMS + S3 Object Lock (WORM) + terraform test
-│   └── envs/security-audit/          # 監査専用アカウント (222222222222) ルート環境 & check アサーション
+│   ├── modules/org-iam-guardrails/   # SCP (監査停止/root/リージョン禁止) + GitHub OIDC + 権限昇格防止 Boundary
+│   ├── envs/security-audit/          # 監査専用アカウント (222222222222) ルート環境 & check アサーション
+│   └── envs/org-governance/          # Workload アカウント (111111111111) ガバナンス & SCP 5,120B 上限 check
 └── internal/
     └── policy/                       # Go: リプレイ耐性 HMAC 検証 & Critical Namespace 誤隔離防止ガード
 ```
