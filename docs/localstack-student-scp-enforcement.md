@@ -11,7 +11,7 @@ The CI job uses LocalStack Student to exercise the workload SCP against an Organ
 
 The workflow pins `localstack/localstack:2026.12.0`, enables `organizations`, and sets `ENFORCE_IAM=1`. LocalStack requires an auth token to activate the licensed service set. Keep the image tag pinned so a future emulator release does not silently change the CI environment.
 
-The workload foundation enables EC2's mock manager for API-level resource testing. CI passes the synthetic AMI ID `ami-12345678` to this test, rather than a Docker-backed LocalStack AMI. CI does not boot a guest OS or mount the runner's Docker socket into LocalStack. The mock manager can verify the saved VPC, subnet, instance, and metadata options; it does not prove guest OS behavior. Use an approved, region-specific AMI when deploying to AWS.
+The workload foundation enables EC2's mock manager for API-level resource testing. CI registers a disposable synthetic AMI with EC2 `RegisterImage`, rather than using a Docker-backed LocalStack AMI. CI does not boot a guest OS or mount the runner's Docker socket into LocalStack. The mock manager can verify the saved VPC, subnet, instance, and metadata options; it does not prove guest OS behavior. Use an approved, region-specific AMI when deploying to AWS.
 
 ## What the CI check does
 
