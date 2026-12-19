@@ -211,19 +211,33 @@ jobs:
           terraform init -backend=false -input=false
           terraform test
 
-      - name: Run terraform test (workload-foundation - reject IMDSv1 and insecure network defaults)
+      - name: Run terraform test (workload-foundation - reject IMDSv1, wildcard/external egress, and invalid SSM endpoints)
         working-directory: infra/modules/workload-foundation
         run: |
           terraform init -backend=false -input=false
           terraform test
 
-      - name: Apply Workload VPC and IMDSv2-only EC2 baseline & verify zero drift
+      - name: Apply Workload VPC, PrivateLink SSM endpoints & IMDSv2 EC2 baseline and verify zero drift
         working-directory: infra/envs/workload-platform
+        env:
+          # LocalStack 2026.12.0 DescribeVpcEndpoints drops top-level "Version" from custom
+          # endpoint policies; plan-time policy assertions run in terraform test above.
+          TF_VAR_attach_vpc_endpoint_policy: "false"
         run: |
           terraform init -input=false
           terraform validate
           terraform apply -input=false -auto-approve
           terraform plan -input=false -detailed-exitcode
+
+          VPC_ID="$(terraform output -raw vpc_id)"
+          VPCE_COUNT="$(aws ec2 describe-vpc-endpoints \
+            --filters "Name=vpc-id,Values=${VPC_ID}" \
+            --query 'length(VpcEndpoints)' \
+            --output text)"
+          if [ "$VPCE_COUNT" != "3" ]; then
+            echo "::error::Expected 3 PrivateLink SSM Interface VPC Endpoints in ${VPC_ID}, found ${VPCE_COUNT}"
+            exit 1
+          fi
 
       - name: Verify LocalStack Organizations SCP enforcement (positive and negative controls)
         env:
@@ -256,8 +270,8 @@ jobs:
               '| `go test -race -cover` | ✅ Passed | Coverage: **`' + cov + '`** (HMAC replay & blast-radius guards) |',
               '| `gosec` & `govulncheck` | ✅ Passed | 0 SAST findings / 0 known Go CVEs |',
               '| `terraform fmt` & `trivy config` | ✅ Passed | 0 HIGH/CRITICAL IaC misconfigurations in `infra/` |',
-              '| `terraform test` (LocalStack) | ✅ Passed | WORM 4/4 + org guardrails 5/5 + workload foundation 2/2 (7 negative `expect_failures`) |',
-              '| Workload VPC & EC2 | ✅ Passed | IMDSv1 negative test + private network, encrypted root volume, and EC2 apply/zero-drift |',
+              '| `terraform test` (LocalStack) | ✅ Passed | WORM 4/4 + org guardrails 5/5 + workload foundation 6/6 (10 negative `expect_failures`) |',
+              '| Workload VPC, PrivateLink SSM & EC2 | ✅ Passed | 3 SSM Interface VPC Endpoints, VPC-only 443 egress, custom `aws:SourceVpce` IAM profile, IMDSv2 & zero-drift |',
               '| Organizations SCP enforcement | ✅ Passed | Member account: allowed-region S3 succeeds; disallowed-region S3 is denied |',
               '| Root envs Zero-Drift & `check` | ✅ Passed | `security-audit`, `org-governance`, and `workload-platform` `detailed-exitcode = 0` |'
             ].join('\n');

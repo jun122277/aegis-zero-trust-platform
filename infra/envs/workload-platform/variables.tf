@@ -16,6 +16,12 @@ variable "instance_ami_id" {
   description = "Approved AMI ID. The default LocalStack fixture must be replaced with the approved account/region AMI for AWS."
 }
 
+variable "attach_vpc_endpoint_policy" {
+  type        = bool
+  default     = true
+  description = "Whether to attach the custom aws:PrincipalAccount policy to the SSM Interface VPC Endpoints. Keep true in AWS; LocalStack 2026.12.0 strips the JSON Version key on DescribeVpcEndpoints readback."
+}
+
 variable "tags" {
   type        = map(string)
   default     = {}
