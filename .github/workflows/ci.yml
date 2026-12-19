@@ -219,6 +219,10 @@ jobs:
 
       - name: Apply Workload VPC, PrivateLink SSM endpoints & IMDSv2 EC2 baseline and verify zero drift
         working-directory: infra/envs/workload-platform
+        env:
+          # LocalStack 2026.12.0 DescribeVpcEndpoints drops top-level "Version" from custom
+          # endpoint policies; plan-time policy assertions run in terraform test above.
+          TF_VAR_attach_vpc_endpoint_policy: "false"
         run: |
           terraform init -input=false
           terraform validate

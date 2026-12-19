@@ -158,7 +158,7 @@ resource "aws_security_group" "ssm_endpoints" {
 # resource-level ARNs; access is bounded to this AWS account via aws:PrincipalAccount.
 # trivy:ignore:AVD-AWS-0057
 data "aws_iam_policy_document" "ssm_vpc_endpoint" {
-  count = var.enable_ssm_private_admin ? 1 : 0
+  count = var.enable_ssm_private_admin && var.attach_vpc_endpoint_policy ? 1 : 0
 
   statement {
     sid       = "AllowOnlySameAccountSessionManagerChannels"
@@ -188,7 +188,7 @@ resource "aws_vpc_endpoint" "ssm" {
   subnet_ids          = [aws_subnet.private.id]
   security_group_ids  = [aws_security_group.ssm_endpoints[0].id]
   private_dns_enabled = var.ssm_endpoints_private_dns_enabled
-  policy              = data.aws_iam_policy_document.ssm_vpc_endpoint[0].json
+  policy              = var.attach_vpc_endpoint_policy ? data.aws_iam_policy_document.ssm_vpc_endpoint[0].json : null
 
   tags = merge(local.common_tags, {
     Name       = "${var.name_prefix}-vpce-${each.value}"

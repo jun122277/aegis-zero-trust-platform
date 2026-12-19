@@ -17,6 +17,7 @@ module "workload_foundation" {
   enable_ssm_private_admin          = true
   ssm_endpoint_services             = ["ssm", "ssmmessages", "ec2messages"]
   ssm_endpoints_private_dns_enabled = true
+  attach_vpc_endpoint_policy        = var.attach_vpc_endpoint_policy
   allowed_https_egress_cidrs        = ["10.40.10.0/24"]
 
   tags = merge(var.tags, {

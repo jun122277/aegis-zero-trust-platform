@@ -104,6 +104,12 @@ variable "ssm_endpoints_private_dns_enabled" {
   description = "Whether to enable private DNS on the SSM Interface VPC Endpoints so regional service hostnames resolve inside the VPC."
 }
 
+variable "attach_vpc_endpoint_policy" {
+  type        = bool
+  default     = true
+  description = "Whether to attach the account-scoped IAM policy document to the SSM Interface VPC Endpoints. Defaults to true for AWS; may be disabled only in emulators that drop the policy Version field on readback."
+}
+
 variable "allowed_https_egress_cidrs" {
   type        = list(string)
   default     = null
