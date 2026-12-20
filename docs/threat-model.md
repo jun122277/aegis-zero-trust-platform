@@ -43,17 +43,18 @@ flowchart LR
 | **T1552.005 / T1528**<br>Cloud Instance Metadata API / Token Theft | SSRF 経由での EC2 IMDS クレデンシャル窃取、Pod 内 SA トークン悪用 | EC2 で IMDSv2 強制（`http_tokens = required`）、public IPなしのprivate subnet、encrypted root volume。Node IAM Role は `AmazonSSMManagedInstanceCore`（`ssm:GetParameter*` 含む）を排除した最小 Session Manager 権限に絞り `aws:SourceVpce` で VPC 外リプレイを拒否。Terraform negative testでIMDSv1設定とVPC外Egressを拒否。デフォルト SA の `automountServiceAccountToken: false` | Workload SG は inbound 0・outbound も VPC 内 PrivateLink SSM Endpoint 向け `TCP 443` のみに制限。**Cilium Egress NetworkPolicy** で `169.254.169.254/32` および未許可外部通信を完全遮断。必要 Pod のみ短命 Projected SA Token を使用 | 遮断された Egress フローの観測（Hubble / Cilium）と GameDay E2E アサーションで常時検証 |
 | **T1059 / T1003**<br>Exec in Container / Credential Access | RCE によるシェル起動、`/etc/shadow` 等の機密ファイル読み取り、マルウェア設置 | Distroless ベースイメージ採用（シェル非同梱） | `readOnlyRootFilesystem: true` によりバイナリ設置・改ざんを阻止 | **Falco** がシェル起動・機密読取をミリ秒検知 → **Go 製 Quarantine Controller** が Pod を削除せず `quarantine=isolated` ラベルを付与し通信を即時遮断 |
 | **T1611**<br>Escape to Host | 特権コンテナや `/dev/mem`・ランタイムソケット悪用によるホスト脱出 | `privileged: false`、`allowPrivilegeEscalation: false`、hostPath 禁止、`containerd.sock` `root:root` 権限固定 | 全 Linux Capabilities Drop ＋ `RuntimeDefault` Seccomp | Falco ルールで `/dev/mem` アクセスや異常 syscall を Critical 検知し即時ネットワーク隔離 |
-| **T1070**<br>Indicator Removal | 侵入後に攻撃者が監査ログや Pod 痕跡を削除して証拠隠滅を図る | Organizations **SCP** で CloudTrail 停止・ログ削除を禁止 | 侵害 Pod を `delete` せずラベル隔離するためメモリ・`/proc` 証跡が温存される | 隔離と同時に Pod スナップショット JSON を別アカウント（`222222222222`）の **S3 Object Lock (WORM)** へ退避 |
-| **T1078.004**<br>Cloud Accounts / Static Key Leak | CI/CD からの長期 IAM アクセスキー漏洩、クロスアカウント Confused Deputy | 静的 IAM キー完全廃止（GitHub Actions **OIDC Federation**） | IAM Role Permission Boundary ＋ KMS Key Policy で `aws:SourceAccount` / `aws:SourceArn` を強制 | CloudTrail 異常 AssumeRole 監査 ＋ `terraform test` (`expect_failures`) によるポリシー逸脱の CI ブロック |
+| **T1070**<br>Indicator Removal | 侵入後に攻撃者が監査ログや Pod / EC2 痕跡を削除、または監視エージェントを停止して証拠隠滅を図る | Organizations **SCP** で CloudTrail / Config / GuardDuty 停止・ログ削除を禁止 | 侵害 Pod / EC2 を即 `delete` / `Terminate` せずラベル・SG 隔離するためメモリ・`/proc` 証跡が温存される | 隔離と同時にスナップショット JSON を別アカウント（`222222222222`）の **S3 Object Lock (WORM)** へ退避。エージェント生存監視は **`TreatMissingData: breaching`** でサイレント停止を即時検知（DOP Domain 4） |
+| **T1078.004**<br>Cloud Accounts / Static Key & STS Session Abuse | CI/CD からの長期 IAM キー漏洩、発行済み STS 一時セッション悪用、クロスアカウント Confused Deputy、`.tfstate` 横断露出 | 静的 IAM キー完全廃止（GitHub Actions **OIDC Federation**）。State 間連携は `terraform_remote_state` を避け **SSM Parameter Store（`/aegis/workload/network/*`）** の読み取りのみに最小化（DOP Domain 2） | IAM Role Permission Boundary ＋ KMS CMK Key Policy で `aws:SourceAccount` を強制。ロール侵害時は **`aws:TokenIssueTime` 条件付き明示的 `Deny`** で既存 STS トークンも即時失効（DOP Domain 5/6） | EventBridge イベント駆動監査（ポーリング廃止）＋ `terraform test` (`expect_failures`) ＆ CI 無停止分割（`0 to destroy`）検証によるポリシー逸脱ブロック |
 
 ---
 
-## 4. セキュリティ自動化の「悪用・誤爆（Self-Inflicted DoS）」に対する脅威分析
+## 4. セキュリティ自動化の「悪用・誤爆（Self-Inflicted DoS）」とカオス検証（AWS DOP / FIS 原則）に対する脅威分析
 
-自動隔離機構（SOAR / Auto-Remediation）を導入する際、**「攻撃者が偽のアラートを送りつけて本番の正常 Pod やシステムコンポーネントをすべて隔離させ、サービス全断（DoS）を引き起こすリスク」** が新たな攻撃面になります。
+自動隔離機構（SOAR / Auto-Remediation）やカナリアリリース・GameDay 障害注入を導入する際、**「攻撃者が偽のアラートを送りつけて本番の正常 Pod やシステムコンポーネントをすべて隔離させ、サービス全断（DoS）を引き起こすリスク」** および **「検証実験や不良デプロイが本番 SLO を破壊するリスク」** が新たな攻撃面になります。
 
-本プラットフォームでは、`internal/policy` パッケージ（Go）で以下の3重ガードレールを強制します。
+本プラットフォームでは、`internal/policy` パッケージ（Go）および運用パイプラインで以下の多層セーフティガードを強制します。
 
 1. **定数時間 HMAC-SHA256 署名検証（`crypto/hmac.Equal`）**: 共有シークレットを知らない第三者や侵害済み一般 Pod からの偽装 Webhook を拒否し、タイミング攻撃を防止。
 2. **タイムスタンプ・リプレイウィンドウ検査（±5分）**: 過去にキャプチャされた正規 Webhook ペイロードの再送（Replay Attack）を拒否。
 3. **Blast-Radius Critical Namespace 保護リスト**: `kube-system`、`kube-public`、`kube-node-lease`、`cilium`、`falco`、`aegis-system`、`gatekeeper-system` に対する自動隔離をコードレベルでハードブロックし、クラスタ自身の自壊を防止（Critical アラート記録のみ実行）。
+4. **AWS FIS 型 `Stop Condition`（安全停止条件）と Canary 自動ロールバック（DOP Domain 1 & 3）**: カナリアトラフィック移行時および GameDay 侵害・障害注入テスト実行時は常に SLO / 保護領域の健全性を監視し、停止条件（Stop Condition）に抵触した瞬間に実験中止・直前の正常リビジョンへ即時自動切り戻しを行う。

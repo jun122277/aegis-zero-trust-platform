@@ -6,27 +6,14 @@ provider "aws" {
 variables {
   name_prefix               = "aegis-workload"
   availability_zone         = "us-east-1a"
-  instance_ami_id           = "ami-024f768332f0"
-  metadata_http_tokens      = "required"
   vpc_cidr_block            = "10.40.0.0/16"
   private_subnet_cidr_block = "10.40.10.0/24"
+  ssm_contract_prefix       = "/aegis/workload/network"
 }
 
 # ---------------------------------------------------------------------------
-# Negative guardrails: insecure metadata, egress, and endpoint configs fail plan
+# Negative guardrails: wildcard/external egress, invalid endpoints & bad SSM path
 # ---------------------------------------------------------------------------
-run "reject_imdsv1_optional_tokens" {
-  command = plan
-
-  variables {
-    metadata_http_tokens = "optional"
-  }
-
-  expect_failures = [
-    var.metadata_http_tokens,
-  ]
-}
-
 run "reject_wildcard_internet_egress" {
   command = plan
 
@@ -63,40 +50,32 @@ run "reject_unapproved_or_partial_ssm_endpoints" {
   ]
 }
 
+run "reject_non_hierarchical_ssm_contract_prefix" {
+  command = plan
+
+  variables {
+    ssm_contract_prefix = "workload/network/"
+  }
+
+  expect_failures = [
+    var.ssm_contract_prefix,
+  ]
+}
+
 # ---------------------------------------------------------------------------
-# Positive baseline: PrivateLink SSM endpoints, scoped 443 egress & custom IAM
+# Positive baseline: PrivateLink network perimeter + 7 SSM contract parameters
 # ---------------------------------------------------------------------------
-run "plan_private_imdsv2_and_ssm_privatelink_admin" {
+run "plan_private_network_and_ssm_parameter_contract" {
   command = plan
 
   assert {
-    condition     = aws_instance.workload.metadata_options[0].http_tokens == "required"
-    error_message = "The workload instance must require IMDSv2 tokens."
-  }
-
-  assert {
-    condition     = aws_subnet.private.map_public_ip_on_launch == false && aws_network_interface.workload.description == "Private primary interface for the isolated workload instance."
-    error_message = "The private subnet must not auto-assign public IPv4 addresses and the workload must have a dedicated primary network interface."
-  }
-
-  assert {
-    condition     = length(aws_instance.workload.network_interface) == 1 && alltrue([for network_interface in aws_instance.workload.network_interface : network_interface.device_index == 0 && network_interface.delete_on_termination == false])
-    error_message = "The workload instance must use the dedicated private ENI as its primary interface."
-  }
-
-  assert {
-    condition     = length(local.workload_security_group_ids) == 2
-    error_message = "The workload ENI must attach only the explicitly managed workload and VPC default security groups."
-  }
-
-  assert {
-    condition     = aws_instance.workload.root_block_device[0].encrypted && aws_instance.workload.root_block_device[0].delete_on_termination
-    error_message = "The root volume must be encrypted and deleted with the instance."
+    condition     = aws_subnet.private.map_public_ip_on_launch == false
+    error_message = "The private subnet must not auto-assign public IPv4 addresses."
   }
 
   assert {
     condition     = length(aws_security_group.workload.ingress) == 0
-    error_message = "The workload security group must maintain zero inbound rules (no SSH or bastion ports)."
+    error_message = "The workload security group must maintain zero inbound rules."
   }
 
   assert {
@@ -142,7 +121,7 @@ run "plan_private_imdsv2_and_ssm_privatelink_admin" {
         endswith(ep.service_name, ".${svc}")
       ])
     )
-    error_message = "All three Systems Manager Session Manager Interface VPC Endpoints (ssm, ssmmessages, ec2messages) must be planned with private DNS enabled."
+    error_message = "All three Systems Manager Session Manager Interface VPC Endpoints must be planned with private DNS enabled."
   }
 
   assert {
@@ -152,17 +131,16 @@ run "plan_private_imdsv2_and_ssm_privatelink_admin" {
 
   assert {
     condition = (
-      aws_instance.workload.iam_instance_profile == "aegis-workload-node-profile" &&
-      contains(output.ssm_allowed_iam_actions, "ssm:UpdateInstanceInformation") &&
-      !contains(output.ssm_allowed_iam_actions, "ssm:GetParameter") &&
-      !contains(output.ssm_allowed_iam_actions, "ssm:GetParameters") &&
-      !contains(output.ssm_allowed_iam_actions, "kms:Decrypt")
+      length(aws_ssm_parameter.network_contract) == 7 &&
+      contains(output.ssm_contract_parameter_names, "/aegis/workload/network/vpc_id") &&
+      contains(output.ssm_contract_parameter_names, "/aegis/workload/network/private_subnet_id") &&
+      contains(output.ssm_contract_parameter_names, "/aegis/workload/network/vpce_ssm_id")
     )
-    error_message = "The workload node must attach the least-privilege SSM instance profile and omit Parameter Store or KMS decrypt permissions."
+    error_message = "workload-network must publish all 7 cross-state contract parameters to SSM Parameter Store."
   }
 }
 
-run "plan_isolated_mode_when_ssm_admin_disabled" {
+run "plan_isolated_network_when_ssm_admin_disabled" {
   command = plan
 
   variables {
@@ -175,7 +153,7 @@ run "plan_isolated_mode_when_ssm_admin_disabled" {
   }
 
   assert {
-    condition     = length(aws_vpc_endpoint.ssm) == 0 && length(aws_iam_role.workload_node) == 0 && length(aws_iam_instance_profile.workload_node) == 0 && output.instance_profile_name == null
-    error_message = "Disabling PrivateLink SSM administration must omit VPC endpoints and the EC2 instance profile."
+    condition     = length(aws_vpc_endpoint.ssm) == 0 && length(aws_ssm_parameter.network_contract) == 4
+    error_message = "Disabling PrivateLink SSM administration must omit VPC endpoints and publish only the 4 base network parameters."
   }
 }
