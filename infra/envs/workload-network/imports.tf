@@ -40,8 +40,8 @@ import {
 }
 
 import {
-  for_each = var.migration_import_ids != null ? { "0" = var.migration_import_ids.ssm_endpoint_security_group_id } : {}
-  to       = module.workload_network.aws_security_group.ssm_endpoints[tonumber(each.key)]
+  for_each = var.migration_import_ids != null ? { ssm_endpoints = var.migration_import_ids.ssm_endpoint_security_group_id } : {}
+  to       = module.workload_network.aws_security_group.ssm_endpoints[0]
   id       = each.value
 }
 
