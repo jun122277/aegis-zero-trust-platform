@@ -76,7 +76,7 @@ aegis-zero-trust-platform/
 │       └── verify-zero-destroy-state-split.sh # モノリス→2 State 無停止分割 (0 destroy) & SSM 契約実証
 ├── docs/
 │   ├── threat-model.md               # MITRE ATT&CK × AWS SAP/DOP × CKS 多層防御マトリクス
-│   └── adr/                          # Architecture Decision Records (ADR-0001〜0004)
+│   └── adr/                          # Architecture Decision Records (ADR-0001〜0005)
 ├── infra/
 │   ├── modules/
 │   │   ├── worm-audit-vault/         # 一方向暗号化 KMS CMK + S3 Object Lock (WORM) + terraform test
@@ -99,3 +99,4 @@ aegis-zero-trust-platform/
 - [ADR-0002: Private Workload VPC and IMDSv2-only compute](docs/adr/0002-private-workload-vpc-and-imdsv2.md)
 - [ADR-0003: PrivateLink SSM administration path, scoped VPC egress, and custom node IAM](docs/adr/0003-privatelink-ssm-admin-and-scoped-egress.md)
 - [ADR-0004: Zero-destroy Network/Compute state split and SSM Parameter Store loose-coupling contract](docs/adr/0004-zero-destroy-state-split-and-ssm-parameter-contract.md)
+- [ADR-0005: Portable OpenMetrics/PromQL in CI and ADOT → AMP/AMG production observability](docs/adr/0005-openmetrics-ci-and-amp-amg-production-observability.md)
