@@ -1,0 +1,10 @@
+.git
+.github
+docs
+infra
+**/.terraform
+*.tfstate*
+*.out
+bin
+dist
+README.md
