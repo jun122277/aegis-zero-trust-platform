@@ -2,7 +2,7 @@
 
 [![CI Security & Go Verification](https://github.com/jun122277/aegis-zero-trust-platform/actions/workflows/ci.yml/badge.svg)](https://github.com/jun122277/aegis-zero-trust-platform/actions/workflows/ci.yml)
 ![AWS SAP & DOP](https://img.shields.io/badge/AWS-SAP%20%26%20DOP--C02-FF9900?logo=amazonwebservices&logoColor=white)
-![Go Version](https://img.shields.io/badge/Go-1.23+-00ADD8?logo=go&logoColor=white)
+![Go Version](https://img.shields.io/badge/Go-1.26+-00ADD8?logo=go&logoColor=white)
 ![Terraform](https://img.shields.io/badge/Terraform-1.9+-844FBA?logo=terraform&logoColor=white)
 ![Kubernetes](https://img.shields.io/badge/Kubernetes-Zero--Trust%20(CKA%2FCKS)-326CE5?logo=kubernetes&logoColor=white)
 

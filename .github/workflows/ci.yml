@@ -20,10 +20,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Go 1.23
+      - name: Setup Go 1.26
         uses: actions/setup-go@v5
         with:
-          go-version: "1.23.x"
+          go-version: "1.26.x"
 
       - name: Verify gofmt formatting
         run: |
@@ -132,11 +132,13 @@ jobs:
 
       - name: Run Trivy IaC & Dockerfile misconfiguration scan (isolated read-only container)
         run: |
-          docker run --rm \
-            -v "${GITHUB_WORKSPACE}:/work:ro" \
-            -w /work \
-            ghcr.io/aquasecurity/trivy:0.77.0 \
-            config --severity HIGH,CRITICAL --exit-code 1 infra/ apps/
+          for target in infra/ apps/; do
+            docker run --rm \
+              -v "${GITHUB_WORKSPACE}:/work:ro" \
+              -w /work \
+              ghcr.io/aquasecurity/trivy:0.77.0 \
+              config --severity HIGH,CRITICAL --exit-code 1 "$target"
+          done
 
       - name: Configure LocalStack virtual-hosted S3 DNS & multi-account AWS profiles
         run: |
@@ -260,7 +262,7 @@ jobs:
               '|---|---|---|',
               '| `gofmt -s` & `go vet` | ✅ Passed | Idiomatic Go AST & static analysis clean |',
               '| `go test -race -cover` | ✅ Passed | Coverage: **`' + cov + '`** (`internal/policy` + `internal/orderapi` race, SSRF & audit redaction) |',
-              '| `gosec` & `govulncheck` | ✅ Passed | 0 SAST findings / 0 known Go CVEs (pure Go 1.23 stdlib) |',
+              '| `gosec` & `govulncheck` | ✅ Passed | 0 SAST findings / 0 known Go CVEs (pure Go 1.26 stdlib) |',
               '| `terraform fmt` & `trivy config` | ✅ Passed | 0 HIGH/CRITICAL misconfigurations in `infra/` & `apps/` (Distroless non-root) |',
               '| `terraform test` (LocalStack) | ✅ Passed | WORM 4/4 + org guardrails 5/5 + workload-network 6/6 + workload-compute 5/5 (13 negative `expect_failures`) |',
               '| Zero-Destroy State Split & SSM Contract | ✅ Passed | Live monolith → `workload-network` + `workload-platform` (`10 imported`, `10 forgotten destroy=false`, `6 moved`, **`0 destroyed`**, 7 SSM parameters) |',

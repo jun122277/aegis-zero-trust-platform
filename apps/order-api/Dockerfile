@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.7
 
-# Stage 1: Reproducible static Go build (CGO disabled, symbols stripped)
-FROM golang:1.23.6-alpine3.21 AS builder
+# Stage 1: Reproducible static Go 1.26 build (patched net/http stdlib, CGO disabled, symbols stripped)
+FROM golang:1.26-alpine AS builder
 
 WORKDIR /src
 
