@@ -70,10 +70,14 @@ flowchart TB
 ```text
 aegis-zero-trust-platform/
 ├── .github/
-│   ├── workflows/ci.yml              # Go SAST/Race + Trivy + LocalStack Multi-Account & 0-Destroy Split CI
+│   ├── workflows/ci.yml              # Go SAST/Race + Trivy (IaC & Dockerfile) + LocalStack 0-Destroy CI
 │   └── scripts/
 │       ├── verify-scp-enforcement.sh # Organizations メンバーアカウントでの SCP 許可/拒否実証
 │       └── verify-zero-destroy-state-split.sh # モノリス→2 State 無停止分割 (0 destroy) & SSM 契約実証
+├── apps/
+│   └── order-api/Dockerfile          # Distroless non-root (65532:65532) マルチステージコンテナ定義
+├── cmd/
+│   └── order-api/                    # Go: Order API エントリポイント & 内蔵 Distroless ヘルスチェック
 ├── docs/
 │   ├── threat-model.md               # MITRE ATT&CK × AWS SAP/DOP × CKS 多層防御マトリクス
 │   └── adr/                          # Architecture Decision Records (ADR-0001〜0005)
@@ -89,6 +93,7 @@ aegis-zero-trust-platform/
 │       ├── workload-network/         # 分割後 Network State (imports.tf による無停止取り込み対応)
 │       └── workload-platform/        # 分割後 Compute State (SSM 契約参照 & migrations.tf 無停止分割)
 └── internal/
+    ├── orderapi/                     # Go: セキュア Order API (slog 機密マスク監査ログ / OpenMetrics / SSRF 防御)
     └── policy/                       # Go: リプレイ耐性 HMAC 検証 & Critical Namespace 誤隔離防止ガード
 ```
 
