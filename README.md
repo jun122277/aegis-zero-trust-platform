@@ -17,7 +17,7 @@
 ```mermaid
 flowchart TB
     subgraph CI["1. Shift-Left Supply Chain & IaC Gates (GitHub Actions OIDC)"]
-        GHA["gosec / govulncheck / Trivy / SPDX SBOM"]
+        GHA["gosec / govulncheck / Trivy Image / Cosign Attested SPDX SBOM"]
         TFT["terraform test (13 expect_failures) & Live 0-Destroy Split Proof"]
     end
 
@@ -62,22 +62,25 @@ flowchart TB
 4. **閉域 PrivateLink SSM 管理経路と Data Perimeter（`aws:SourceVpce` / `aws:PrincipalAccount`）**
    - Internet Gateway・NAT・default route・inbound SSH（`22/tcp`）を一切持たない閉域 VPC 上に Session Manager 用 Interface VPC Endpoint（`ssm` / `ssmmessages` / `ec2messages`）を構成。
    - `ssm:GetParameter*` を含む AWS 管理ポリシー `AmazonSSMManagedInstanceCore` を排除し、Session Manager チャネル維持のみを許可したうえで `aws:SourceVpce` 条件により **VPC 外からの盗難 IMDSv2 トークン悪用（外部リプレイ）を拒否**しています。
-5. **イベント駆動の監視・カナリア自動切り戻し・Stop-Condition 付き GameDay（AWS DOP Domain 1, 3, 4）**
-   - エージェント無力化を検知するハートビート監視（`TreatMissingData: breaching` と通常エラーメトリクス `notBreaching` の使い分け）・アラーム嵐を防ぐ Composite Alarm 設計、Gateway API カナリア配布時の SLO 異常検知による自動ロールバック、および AWS FIS の `Stop Condition` 思想を取り入れた安全停止機能付き Breach GameDay を統合しています。
+5. **Cosign 署名・SPDX SBOM 攻撃面ポリシー強制とイベント駆動レジリエンス（CKS × AWS DOP）**
+   - コンテナビルド後に `--read-only --cap-drop=ALL --security-opt=no-new-privileges` で実動スモーク検証を行い、Trivy でイメージ CVE 検査と `SPDX-2.3` SBOM 生成を実施。不変の `@sha256` ダイジェストに対して **Sigstore Cosign** で署名および in-toto SPDX アテステーションを付与し、自作 Go 製 **`supplychain-guard`** が検証済みアテステーションから直接 SBOM を検査してシェルやパッケージマネージャ混入（`T1059`）および `:latest` タグを拒否します。
+   - 監視・運用面ではエージェント無力化を検知するハートビート監視（`TreatMissingData: breaching`）・Composite Alarm 設計、Gateway API カナリア自動ロールバック、AWS FIS の `Stop Condition` 思想を取り入れた安全停止機能付き Breach GameDay を統合しています。
 
 ## Repository Structure
 
 ```text
 aegis-zero-trust-platform/
 ├── .github/
-│   ├── workflows/ci.yml              # Go SAST/Race + Trivy (IaC & Dockerfile) + LocalStack 0-Destroy CI
+│   ├── workflows/ci.yml              # Go SAST/Race + Cosign/SBOM Supply-Chain + LocalStack 0-Destroy CI
 │   └── scripts/
-│       ├── verify-scp-enforcement.sh # Organizations メンバーアカウントでの SCP 許可/拒否実証
+│       ├── verify-container-supply-chain.sh  # CKS restricted 実動スモーク + Trivy + Cosign SBOM 署名実証
+│       ├── verify-scp-enforcement.sh         # Organizations メンバーアカウントでの SCP 許可/拒否実証
 │       └── verify-zero-destroy-state-split.sh # モノリス→2 State 無停止分割 (0 destroy) & SSM 契約実証
 ├── apps/
 │   └── order-api/Dockerfile          # Distroless non-root (65532:65532) マルチステージコンテナ定義
 ├── cmd/
-│   └── order-api/                    # Go: Order API エントリポイント & 内蔵 Distroless ヘルスチェック
+│   ├── order-api/                    # Go: Order API エントリポイント & 内蔵 Distroless ヘルスチェック
+│   └── supplychain-guard/            # Go: @sha256 ダイジェスト固定 & SPDX SBOM 攻撃面ポリシー検証 CLI
 ├── docs/
 │   ├── threat-model.md               # MITRE ATT&CK × AWS SAP/DOP × CKS 多層防御マトリクス
 │   └── adr/                          # Architecture Decision Records (ADR-0001〜0005)
@@ -94,7 +97,8 @@ aegis-zero-trust-platform/
 │       └── workload-platform/        # 分割後 Compute State (SSM 契約参照 & migrations.tf 無停止分割)
 └── internal/
     ├── orderapi/                     # Go: セキュア Order API (slog 機密マスク監査ログ / OpenMetrics / SSRF 防御)
-    └── policy/                       # Go: リプレイ耐性 HMAC 検証 & Critical Namespace 誤隔離防止ガード
+    ├── policy/                       # Go: リプレイ耐性 HMAC 検証 & Critical Namespace 誤隔離防止ガード
+    └── supplychain/                  # Go: OCI @sha256 ダイジェスト検証 & SPDX-2.x SBOM 禁止パッケージ検査
 ```
 
 ## Documentation & Design Records
