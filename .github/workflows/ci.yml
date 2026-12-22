@@ -64,6 +64,34 @@ jobs:
           go install github.com/securego/gosec/v2/cmd/gosec@latest
           gosec -quiet ./...
 
+  container-supply-chain-security:
+    name: Container CKS Smoke, Trivy CVE, SPDX SBOM & Cosign Attestation
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go 1.26
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.x"
+
+      - name: Install Sigstore Cosign
+        uses: sigstore/cosign-installer@v3
+
+      - name: Build, harden-smoke, scan CVEs, generate SPDX SBOM & verify Cosign attestation
+        env:
+          SBOM_OUTPUT_PATH: ${{ runner.temp }}/order-api.spdx.json
+        run: bash .github/scripts/verify-container-supply-chain.sh
+
+      - name: Upload verified SPDX-JSON SBOM artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: order-api-spdx-sbom
+          path: ${{ runner.temp }}/order-api.spdx.json
+          if-no-files-found: error
+          retention-days: 14
+
   terraform-multiaccount-security:
     name: Terraform Trivy IaC & LocalStack Multi-Account Guardrail Tests
     runs-on: ubuntu-latest
@@ -245,7 +273,7 @@ jobs:
   pr-security-gate-report:
     name: Post DevSecOps PR Verification Gate
     if: github.event_name == 'pull_request'
-    needs: [go-security-and-tests, terraform-multiaccount-security]
+    needs: [go-security-and-tests, container-supply-chain-security, terraform-multiaccount-security]
     runs-on: ubuntu-latest
     steps:
       - name: Comment consolidated verification matrix on PR
@@ -261,8 +289,10 @@ jobs:
               '| Layer / Gate | Result | Verification Detail |',
               '|---|---|---|',
               '| `gofmt -s` & `go vet` | ✅ Passed | Idiomatic Go AST & static analysis clean |',
-              '| `go test -race -cover` | ✅ Passed | Coverage: **`' + cov + '`** (`internal/policy` + `internal/orderapi` race, SSRF & audit redaction) |',
+              '| `go test -race -cover` | ✅ Passed | Coverage: **`' + cov + '`** (`policy` + `orderapi` + `supplychain` race & guardrails) |',
               '| `gosec` & `govulncheck` | ✅ Passed | 0 SAST findings / 0 known Go CVEs (pure Go 1.26 stdlib) |',
+              '| Container CKS Runtime Smoke | ✅ Passed | Distroless `65532:65532`, no `/bin/sh`, `--read-only --cap-drop=ALL --security-opt=no-new-privileges` |',
+              '| Container CVE, SPDX SBOM & Cosign | ✅ Passed | `trivy image` 0 HIGH/CRITICAL + `cosign sign/attest` `@sha256` + Go `supplychain-guard` (3 negatives) |',
               '| `terraform fmt` & `trivy config` | ✅ Passed | 0 HIGH/CRITICAL misconfigurations in `infra/` & `apps/` (Distroless non-root) |',
               '| `terraform test` (LocalStack) | ✅ Passed | WORM 4/4 + org guardrails 5/5 + workload-network 6/6 + workload-compute 5/5 (13 negative `expect_failures`) |',
               '| Zero-Destroy State Split & SSM Contract | ✅ Passed | Live monolith → `workload-network` + `workload-platform` (`10 imported`, `10 forgotten destroy=false`, `6 moved`, **`0 destroyed`**, 7 SSM parameters) |',
