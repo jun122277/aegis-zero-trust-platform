@@ -9,13 +9,15 @@ kubectl apply -f "$admission_dir/namespace.yaml"
 kubectl apply -f "$admission_dir/policy.yaml"
 
 for attempt in $(seq 1 30); do
-  accepted="$(kubectl get validatingadmissionpolicy aegis-restricted-workloads -o jsonpath='{.status.conditions[?(@.type=="Accepted")].status}' 2>/dev/null || true)"
-  if [[ "$accepted" == "True" ]]; then
+  generation="$(kubectl get validatingadmissionpolicy aegis-restricted-workloads -o jsonpath='{.status.observedGeneration}:{.metadata.generation}' 2>/dev/null || true)"
+  observed_generation="${generation%%:*}"
+  metadata_generation="${generation##*:}"
+  if [[ "$observed_generation" =~ ^[0-9]+$ && "$observed_generation" == "$metadata_generation" ]]; then
     break
   fi
   if [[ "$attempt" == 30 ]]; then
     kubectl describe validatingadmissionpolicy aegis-restricted-workloads
-    echo "::error::ValidatingAdmissionPolicy was not accepted by the API server."
+    echo "::error::ValidatingAdmissionPolicy was not reconciled by the API server."
     exit 1
   fi
   sleep 1
