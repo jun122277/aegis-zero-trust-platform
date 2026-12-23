@@ -1,0 +1,99 @@
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: aegis-restricted-workloads
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    matchPolicy: Equivalent
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["pods", "pods/ephemeralcontainers"]
+        scope: Namespaced
+  validations:
+    - expression: >-
+        object.spec.containers.all(c,
+        c.image.matches('^[a-z0-9.-]+(:[0-9]+)?/[^@]+@sha256:[a-f0-9]{64}$'))
+        && (!has(object.spec.initContainers) || object.spec.initContainers.all(c,
+        c.image.matches('^[a-z0-9.-]+(:[0-9]+)?/[^@]+@sha256:[a-f0-9]{64}$')))
+        && (!has(object.spec.ephemeralContainers) || object.spec.ephemeralContainers.all(c,
+        c.image.matches('^[a-z0-9.-]+(:[0-9]+)?/[^@]+@sha256:[a-f0-9]{64}$')))
+      message: "All containers must use a fully qualified image reference pinned by @sha256 digest."
+    - expression: "!has(object.spec.hostNetwork) || !object.spec.hostNetwork"
+      message: "hostNetwork is not allowed."
+    - expression: "!has(object.spec.hostPID) || !object.spec.hostPID"
+      message: "hostPID is not allowed."
+    - expression: "!has(object.spec.hostIPC) || !object.spec.hostIPC"
+      message: "hostIPC is not allowed."
+    - expression: "!has(object.spec.volumes) || object.spec.volumes.all(v, !has(v.hostPath))"
+      message: "hostPath volumes are not allowed."
+    - expression: >-
+        has(object.spec.securityContext)
+        && has(object.spec.securityContext.runAsNonRoot)
+        && object.spec.securityContext.runAsNonRoot
+        && (!has(object.spec.securityContext.runAsUser) || object.spec.securityContext.runAsUser != 0)
+        && has(object.spec.securityContext.seccompProfile)
+        && object.spec.securityContext.seccompProfile.type == 'RuntimeDefault'
+      message: "Pod security context must require non-root execution and RuntimeDefault seccomp."
+    - expression: >-
+        object.spec.containers.all(c,
+        has(c.securityContext)
+        && (!has(c.securityContext.privileged) || !c.securityContext.privileged)
+        && has(c.securityContext.allowPrivilegeEscalation)
+        && !c.securityContext.allowPrivilegeEscalation
+        && (!has(c.securityContext.runAsUser) || c.securityContext.runAsUser != 0)
+        && (!has(c.securityContext.runAsNonRoot) || c.securityContext.runAsNonRoot)
+        && (!has(c.securityContext.capabilities) || !has(c.securityContext.capabilities.add) || size(c.securityContext.capabilities.add) == 0)
+        && (!has(c.securityContext.seccompProfile) || c.securityContext.seccompProfile.type != 'Unconfined')
+        && has(c.securityContext.readOnlyRootFilesystem)
+        && c.securityContext.readOnlyRootFilesystem
+        && has(c.securityContext.capabilities)
+        && has(c.securityContext.capabilities.drop)
+        && c.securityContext.capabilities.drop.exists(cap, cap == 'ALL'))
+      message: "Containers must disable privilege escalation, run non-root, use a read-only root filesystem, and drop ALL capabilities."
+    - expression: >-
+        !has(object.spec.initContainers) || object.spec.initContainers.all(c,
+        has(c.securityContext)
+        && (!has(c.securityContext.privileged) || !c.securityContext.privileged)
+        && has(c.securityContext.allowPrivilegeEscalation)
+        && !c.securityContext.allowPrivilegeEscalation
+        && (!has(c.securityContext.runAsUser) || c.securityContext.runAsUser != 0)
+        && (!has(c.securityContext.runAsNonRoot) || c.securityContext.runAsNonRoot)
+        && (!has(c.securityContext.capabilities) || !has(c.securityContext.capabilities.add) || size(c.securityContext.capabilities.add) == 0)
+        && (!has(c.securityContext.seccompProfile) || c.securityContext.seccompProfile.type != 'Unconfined')
+        && has(c.securityContext.readOnlyRootFilesystem)
+        && c.securityContext.readOnlyRootFilesystem
+        && has(c.securityContext.capabilities)
+        && has(c.securityContext.capabilities.drop)
+        && c.securityContext.capabilities.drop.exists(cap, cap == 'ALL'))
+      message: "Init containers must disable privilege escalation, run non-root, use a read-only root filesystem, and drop ALL capabilities."
+    - expression: >-
+        !has(object.spec.ephemeralContainers) || object.spec.ephemeralContainers.all(c,
+        has(c.securityContext)
+        && (!has(c.securityContext.privileged) || !c.securityContext.privileged)
+        && has(c.securityContext.allowPrivilegeEscalation)
+        && !c.securityContext.allowPrivilegeEscalation
+        && (!has(c.securityContext.runAsUser) || c.securityContext.runAsUser != 0)
+        && (!has(c.securityContext.runAsNonRoot) || c.securityContext.runAsNonRoot)
+        && (!has(c.securityContext.capabilities) || !has(c.securityContext.capabilities.add) || size(c.securityContext.capabilities.add) == 0)
+        && (!has(c.securityContext.seccompProfile) || c.securityContext.seccompProfile.type != 'Unconfined')
+        && has(c.securityContext.readOnlyRootFilesystem)
+        && c.securityContext.readOnlyRootFilesystem
+        && has(c.securityContext.capabilities)
+        && has(c.securityContext.capabilities.drop)
+        && c.securityContext.capabilities.drop.exists(cap, cap == 'ALL'))
+      message: "Ephemeral containers must disable privilege escalation, run non-root, use a read-only root filesystem, and drop ALL capabilities."
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: aegis-restricted-workloads
+spec:
+  policyName: aegis-restricted-workloads
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: aegis

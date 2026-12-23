@@ -103,6 +103,7 @@ aegis-zero-trust-platform/
 
 ## Documentation & Design Records
 
+- [ADR-0006: Kubernetes native CEL admission guardrails and webhook availability tradeoffs](docs/adr/0006-kubernetes-native-admission-policy.md)
 - [Threat Model (MITRE ATT&CK & AWS DOP Operational Coverage Matrix)](docs/threat-model.md)
 - [ADR-0001: マルチアカウント WORM 監査ログ隔離と「Pod を殺さない」自動ネットワーク隔離アーキテクチャ](docs/adr/0001-multi-account-worm-audit-and-no-kill-quarantine.md)
 - [ADR-0002: Private Workload VPC and IMDSv2-only compute](docs/adr/0002-private-workload-vpc-and-imdsv2.md)
