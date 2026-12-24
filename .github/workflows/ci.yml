@@ -64,6 +64,79 @@ jobs:
           go install github.com/securego/gosec/v2/cmd/gosec@latest
           gosec -quiet ./...
 
+      - name: Verify bedrock-triage-guard CLI positive & negative AIP-C01 policy controls
+        run: |
+          STATIC_PROMPT="$(python3 -c 'print("Aegis Zero-Trust Runbook Policy: cite verified runbooks and emit strict tool JSON. " * 16)')"
+          go build -o "${RUNNER_TEMP}/bedrock-triage-guard" ./cmd/bedrock-triage-guard
+
+          "${RUNNER_TEMP}/bedrock-triage-guard" <<EOF >/dev/null
+          {
+            "policy": {
+              "application_inference_profile_arn": "arn:aws:bedrock:us-east-1:111111111111:application-inference-profile/aegis-sre-triage-prod",
+              "allowed_regions": ["us-east-1", "ap-northeast-1"],
+              "guardrail_arn": "arn:aws:bedrock:us-east-1:111111111111:guardrail/aegisgr01prod",
+              "guardrail_version": "3",
+              "static_system_prompt": "${STATIC_PROMPT}",
+              "min_cache_prefix_chars": 512,
+              "streaming": true,
+              "stream_processing_mode": "sync",
+              "temperature": 0,
+              "max_tokens": 1024,
+              "max_tool_iterations": 2
+            },
+            "request": {
+              "incident_id": "inc-ci-001",
+              "tenant_id": "tenant-payments",
+              "namespace": "aegis",
+              "pod_name": "order-api-01",
+              "mitre_technique": "T1059",
+              "vector_store": "opensearch-serverless",
+              "search_type": "HYBRID",
+              "raw_forensic_log": "shell spawned by ops@example.com with AKIAIOSFODNN7EXAMPLE"
+            },
+            "assessment": {
+              "guardrail_action": "NONE",
+              "automated_reasoning_finding": "VALID",
+              "context_coverage": 0.92,
+              "grounding_score": 0.95,
+              "relevance_score": 0.91,
+              "recommended_action": "revoke_sts_sessions",
+              "citations_count": 2
+            }
+          }
+          EOF
+
+          if "${RUNNER_TEMP}/bedrock-triage-guard" <<EOF >/dev/null 2>&1; then
+          {
+            "policy": {
+              "application_inference_profile_arn": "arn:aws:bedrock:us-east-1:111111111111:application-inference-profile/aegis-sre-triage-prod",
+              "allowed_regions": ["us-east-1"],
+              "guardrail_arn": "arn:aws:bedrock:us-east-1:111111111111:guardrail/aegisgr01prod",
+              "guardrail_version": "DRAFT",
+              "static_system_prompt": "${STATIC_PROMPT}",
+              "min_cache_prefix_chars": 512,
+              "streaming": true,
+              "stream_processing_mode": "sync",
+              "temperature": 0,
+              "max_tokens": 1024,
+              "max_tool_iterations": 2
+            },
+            "request": {
+              "incident_id": "inc-ci-neg",
+              "tenant_id": "tenant-payments",
+              "namespace": "aegis",
+              "pod_name": "order-api-01",
+              "mitre_technique": "T1059",
+              "vector_store": "aurora-pgvector",
+              "search_type": "HYBRID",
+              "raw_forensic_log": "negative control"
+            }
+          }
+          EOF
+            echo "::error::bedrock-triage-guard unexpectedly accepted mutable DRAFT guardrail / pgvector HYBRID!"
+            exit 1
+          fi
+
   container-supply-chain-security:
     name: Container CKS Smoke, Trivy CVE, SPDX SBOM & Cosign Attestation
     runs-on: ubuntu-latest
@@ -272,10 +345,24 @@ jobs:
           terraform init -backend=false -input=false
           terraform test
 
+      - name: Run terraform test (genai-bedrock-governance - 4-plane PrivateLink, Guardrail version & Inference Profile)
+        working-directory: infra/modules/genai-bedrock-governance
+        run: |
+          terraform init -backend=false -input=false
+          terraform test
+
       - name: Verify zero-destroy monolith-to-split state migration & SSM Parameter Store contract
         env:
           LOCALSTACK_ENDPOINT: http://localhost.localstack.cloud:4566
         run: bash .github/scripts/verify-zero-destroy-state-split.sh
+
+      - name: Verify genai-governance root environment loose-coupled SSM composition & zero-drift check
+        working-directory: infra/envs/genai-governance
+        run: |
+          terraform init -input=false
+          terraform validate
+          terraform apply -input=false -auto-approve -var='enable_bedrock_privatelink=false'
+          terraform plan -input=false -detailed-exitcode -var='enable_bedrock_privatelink=false'
 
       - name: Verify LocalStack Organizations SCP enforcement (positive and negative controls)
         env:
@@ -305,16 +392,17 @@ jobs:
               '| Layer / Gate | Result | Verification Detail |',
               '|---|---|---|',
               '| `gofmt -s` & `go vet` | ✅ Passed | Idiomatic Go AST & static analysis clean |',
-              '| `go test -race -cover` | ✅ Passed | Coverage: **`' + cov + '`** (`policy` + `orderapi` + `supplychain` race & guardrails) |',
+              '| `go test -race -cover` | ✅ Passed | Coverage: **`' + cov + '`** (`policy` + `orderapi` + `supplychain` + `bedrockguard` race & guardrails) |',
               '| `gosec` & `govulncheck` | ✅ Passed | 0 SAST findings / 0 known Go CVEs (pure Go 1.26 stdlib) |',
+              '| Bedrock AIP-C01 Triage Guard | ✅ Passed | Pre-FM PII redaction, `cachePoint` prefix guard, `guardContent`, OpenSearch/`pgvector` RAG & `RETURN_CONTROL` |',
               '| Container CKS Runtime Smoke | ✅ Passed | Distroless `65532:65532`, no `/bin/sh`, `--read-only --cap-drop=ALL --security-opt=no-new-privileges` |',
               '| Container CVE, SPDX SBOM & Cosign | ✅ Passed | `trivy image` 0 HIGH/CRITICAL + `cosign sign/attest` `@sha256` + Go `supplychain-guard` (3 negatives) |',
               '| Kubernetes Native Admission | ✅ Passed | Kubernetes 1.32 CEL policy + PSA `restricted`; digest-positive and mutable/privileged/hostPath/root negative cases |',
               '| `terraform fmt` & `trivy config` | ✅ Passed | 0 HIGH/CRITICAL misconfigurations in `infra/` & `apps/` (Distroless non-root) |',
-              '| `terraform test` (LocalStack) | ✅ Passed | WORM 4/4 + org guardrails 5/5 + workload-network 6/6 + workload-compute 5/5 (13 negative `expect_failures`) |',
+              '| `terraform test` (LocalStack) | ✅ Passed | WORM 4/4 + org 5/5 + network 6/6 + compute 5/5 + genai-bedrock 7/7 (18 negative `expect_failures`) |',
               '| Zero-Destroy State Split & SSM Contract | ✅ Passed | Live monolith → `workload-network` + `workload-platform` (`10 imported`, `10 forgotten destroy=false`, `6 moved`, **`0 destroyed`**, 7 SSM parameters) |',
               '| Organizations SCP enforcement | ✅ Passed | Member account: allowed-region S3 succeeds; disallowed-region S3 is denied |',
-              '| Root envs Zero-Drift & `check` | ✅ Passed | `security-audit`, `org-governance`, `workload-network`, and `workload-platform` `detailed-exitcode = 0` |'
+              '| Root envs Zero-Drift & `check` | ✅ Passed | `security-audit`, `org-governance`, `workload-network`, `workload-platform`, and `genai-governance` `detailed-exitcode = 0` |'
             ].join('\n');
 
             const { data: comments } = await github.rest.issues.listComments({

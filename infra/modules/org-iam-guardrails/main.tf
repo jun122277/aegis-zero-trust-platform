@@ -25,6 +25,9 @@ data "aws_iam_policy_document" "workload_scp" {
     sid    = "DenyDisablingSecurityAndAuditControls"
     effect = "Deny"
     actions = [
+      "bedrock:DeleteGuardrail",
+      "bedrock:DeleteModelInvocationLoggingConfiguration",
+      "bedrock:PutModelInvocationLoggingConfiguration",
       "cloudtrail:DeleteTrail",
       "cloudtrail:StopLogging",
       "cloudtrail:UpdateTrail",
@@ -111,6 +114,14 @@ data "aws_iam_policy_document" "workload_boundary" {
     sid    = "AllowScopedWorkloadAndForensicOperations"
     effect = "Allow"
     actions = [
+      "bedrock:ApplyGuardrail",
+      "bedrock:Converse",
+      "bedrock:ConverseStream",
+      "bedrock:InvokeModel",
+      "bedrock:InvokeModelWithResponseStream",
+      "bedrock:Rerank",
+      "bedrock:Retrieve",
+      "bedrock:RetrieveAndGenerate",
       "s3:GetObject",
       "s3:PutObject",
       "s3:ListBucket",
@@ -120,6 +131,8 @@ data "aws_iam_policy_document" "workload_boundary" {
       "kms:DescribeKey",
       "logs:CreateLogStream",
       "logs:PutLogEvents",
+      "ssm:GetParameter",
+      "ssm:GetParametersByPath",
       "iam:GetRole",
       "iam:GetPolicy",
       "iam:PassRole",
@@ -128,6 +141,10 @@ data "aws_iam_policy_document" "workload_boundary" {
       "iam:TagRole",
     ]
     resources = [
+      "arn:aws:bedrock:*:${local.account_id}:application-inference-profile/*",
+      "arn:aws:bedrock:*:${local.account_id}:guardrail/*",
+      "arn:aws:bedrock:*:${local.account_id}:knowledge-base/*",
+      "arn:aws:bedrock:*::foundation-model/amazon.rerank-*",
       "arn:aws:s3:::aegis-*",
       "arn:aws:s3:::aegis-*/*",
       var.forensic_worm_bucket_arn,
@@ -135,8 +152,23 @@ data "aws_iam_policy_document" "workload_boundary" {
       var.forensic_kms_key_arn,
       "arn:aws:kms:*:${local.account_id}:key/*",
       "arn:aws:logs:*:${local.account_id}:log-group:/aegis/*",
+      "arn:aws:ssm:*:${local.account_id}:parameter/aegis/*",
       "arn:aws:iam::${local.account_id}:role/${var.name_prefix}-*",
     ]
+  }
+
+  statement {
+    sid    = "DenyBedrockGuardrailAndCostTampering"
+    effect = "Deny"
+    actions = [
+      "bedrock:CreateModelCustomizationJob",
+      "bedrock:CreateProvisionedModelThroughput",
+      "bedrock:DeleteGuardrail",
+      "bedrock:DeleteModelInvocationLoggingConfiguration",
+      "bedrock:PutModelInvocationLoggingConfiguration",
+      "bedrock:UpdateGuardrail",
+    ]
+    resources = ["*"]
   }
 
   statement {

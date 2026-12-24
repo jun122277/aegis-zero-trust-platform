@@ -84,6 +84,31 @@ data "aws_iam_policy_document" "audit_kms" {
       values   = [var.workload_account_id]
     }
   }
+
+  # AWS AIP-C01 Domain 3.3: CloudTrail omits prompt/completion bodies, so Amazon Bedrock
+  # Model Invocation Logging ships full payloads encrypt-only with Confused Deputy guard.
+  statement {
+    sid    = "AllowBedrockInvocationLoggingEncryptOnly"
+    effect = "Allow"
+    actions = [
+      "kms:Encrypt",
+      "kms:GenerateDataKey",
+      "kms:GenerateDataKeyWithoutPlaintext",
+      "kms:DescribeKey",
+    ]
+    resources = ["*"]
+
+    principals {
+      type        = "Service"
+      identifiers = ["logging.bedrock.amazonaws.com"]
+    }
+
+    condition {
+      test     = "StringEquals"
+      variable = "aws:SourceAccount"
+      values   = [var.workload_account_id]
+    }
+  }
 }
 
 resource "aws_kms_key" "audit" {
@@ -199,6 +224,7 @@ data "aws_iam_policy_document" "worm_bucket_policy" {
     resources = [
       "${aws_s3_bucket.worm.arn}/forensics/*",
       "${aws_s3_bucket.worm.arn}/audit-logs/*",
+      "${aws_s3_bucket.worm.arn}/bedrock-invocations/*",
     ]
 
     principals {
@@ -220,11 +246,36 @@ data "aws_iam_policy_document" "worm_bucket_policy" {
     resources = [
       "${aws_s3_bucket.worm.arn}/forensics/*",
       "${aws_s3_bucket.worm.arn}/audit-logs/*",
+      "${aws_s3_bucket.worm.arn}/bedrock-invocations/*",
     ]
 
     principals {
       type        = "AWS"
       identifiers = ["arn:aws:iam::${var.workload_account_id}:root"]
+    }
+
+    condition {
+      test     = "StringEquals"
+      variable = "s3:x-amz-server-side-encryption"
+      values   = ["aws:kms"]
+    }
+  }
+
+  statement {
+    sid       = "AllowBedrockInvocationLoggingAppendOnly"
+    effect    = "Allow"
+    actions   = ["s3:PutObject"]
+    resources = ["${aws_s3_bucket.worm.arn}/bedrock-invocations/*"]
+
+    principals {
+      type        = "Service"
+      identifiers = ["logging.bedrock.amazonaws.com"]
+    }
+
+    condition {
+      test     = "StringEquals"
+      variable = "aws:SourceAccount"
+      values   = [var.workload_account_id]
     }
 
     condition {
