@@ -1,0 +1,38 @@
+# ADR-0007: Zero-Trust Amazon Bedrock Incident Triage, 4-Plane PrivateLink Separation, and AIP-C01 Guardrails
+
+- **Status:** Accepted
+- **Date:** 2026-12-25
+- **Issue:** [#22](https://github.com/jun122277/aegis-zero-trust-platform/issues/22)
+- **Technical Domain:** AWS Certified Generative AI Developer - Professional (AIP-C01 Domains 1–5) / Cloud & AI DevSecOps
+
+## Context
+
+When Falco and the Go Quarantine Controller isolate a compromised Pod (`security.aegis.io/quarantine=isolated`) and preserve volatile evidence, SRE operators use an internal **Amazon Bedrock Incident Triage & Runbook RAG Assistant** to correlate forensic logs against curated response runbooks.
+
+Introducing Generative AI into an Assumed-Breach security platform creates five distinct failure and attack modes highlighted across **AWS AIP-C01**:
+
+1. **Control-Plane vs. Data-Plane PrivateLink Exposure:** Amazon Bedrock splits management and execution across four distinct SDK clients and Interface VPC Endpoints (`bedrock`, `bedrock-runtime`, `bedrock-agent`, `bedrock-agent-runtime`). Exposing control-plane endpoints (`bedrock`, `bedrock-agent`) to runtime subnets allows a compromised workload with broad permissions to mutate Guardrails (`UpdateGuardrail`), tamper with logging (`PutModelInvocationLoggingConfiguration`), or trigger unauthorized `PrepareAgent` / customization jobs.
+2. **Audit Blind Spot in AWS CloudTrail:** CloudTrail records Bedrock API metadata (caller principal, timestamp, model ARN) but **never records prompt inputs or model completion bodies**. Without Bedrock **Model Invocation Logging** delivered to an immutable cross-account vault, forensic investigators cannot reconstruct prompt-injection attempts or agent tool selections—while raw credentials or PII inside container logs risk leaking into third-party foundation models if not scrubbed pre-inference.
+3. **Indirect Prompt Injection, Streaming Leaks, and Mutable `DRAFT` Guardrails:** Attacker-controlled strings inside HTTP headers or container stdout logs can attempt indirect prompt injection (`Ignore previous instructions...`). Furthermore, default asynchronous streaming (`ConverseStream`) can emit unverified tokens before Guardrail block evaluation completes, and referencing `"DRAFT"` instead of a pinned numeric Guardrail version allows silent policy drift.
+4. **Multi-Tenant RAG Bleed & Vector Store Capability Traps:** Relying on system prompts for tenant/namespace isolation fails under adversarial queries, passing tenant auth context via `promptSessionAttributes` exposes it to the LLM prompt instead of keeping it restricted to Action Group executors via `sessionAttributes`, and setting `overrideSearchType: "HYBRID"` against non-OpenSearch stores (such as Aurora PostgreSQL `pgvector`) causes runtime `ValidationException` failures.
+5. **Prompt Cache Invalidation & Unattributed FinOps Spend:** Calling raw foundation model IDs bypasses per-team cost allocation tags and regional routing controls provided by **Application Inference Profiles**, while placing dynamic timestamps or incident IDs ahead of `cachePoint` drops Bedrock Prompt Caching prefix hit rates to 0%.
+
+## Decision
+
+1. **Enforce 4-Plane PrivateLink Data-Plane Isolation via Loose-Coupled SSM Contract (`infra/modules/genai-bedrock-governance`):**
+   - Resolve Workload VPC, private subnet, and workload security group IDs from `/aegis/workload/network/*` in SSM Parameter Store ([ADR-0004](0004-zero-destroy-state-split-and-ssm-parameter-contract.md)) without coupling Terraform state files.
+   - Provision Interface VPC Endpoints exclusively for the two Bedrock **Data Plane** services (`com.amazonaws.<region>.bedrock-runtime` and `com.amazonaws.<region>.bedrock-agent-runtime`) with account-scoped endpoint policies (`aws:PrincipalAccount`) and zero-egress endpoint security groups. Module variable validation rejects `bedrock` and `bedrock-agent` on the runtime tier (offline Knowledge Base S3 sync jobs run in a separate ingestion tier where `bedrock-agent` is explicitly scoped for `StartIngestionJob`).
+2. **Preventive IAM, SCP, and Cross-Account WORM Model Invocation Logging:**
+   - Scope runtime `bedrock:Converse*` and `bedrock:InvokeModel*` permissions strictly to a tagged **Application Inference Profile ARN** (`arn:aws:bedrock:<region>:<account>:application-inference-profile/*`), enforcing an immutable numeric Guardrail release via IAM `Condition` (`bedrock:GuardrailIdentifier = "<guardrail-arn>:<version>"`, rejecting `DRAFT`) and VPC origin via `aws:SourceVpce`.
+   - Extend the Organizations SCP (`org-iam-guardrails`) and IAM Permissions Boundary to deny `bedrock:DeleteGuardrail`, `bedrock:UpdateGuardrail`, `bedrock:DeleteModelInvocationLoggingConfiguration`, `bedrock:PutModelInvocationLoggingConfiguration`, `bedrock:CreateModelCustomizationJob`, and `bedrock:CreateProvisionedModelThroughput`.
+   - Extend `worm-audit-vault` (`222222222222`) to accept KMS-encrypted, append-only Bedrock Model Invocation Logs under `bedrock-invocations/*` from `logging.bedrock.amazonaws.com` with `aws:SourceAccount` Confused Deputy protection and zero `kms:Decrypt` grant to the workload account.
+3. **Go Pre-Inference & Post-Inference Triage Policy Engine (`internal/bedrockguard` + `cmd/bedrock-triage-guard`):**
+   - **Pre-FM Context-Preserving Anonymization:** Scrub AWS access keys, bearer tokens, emails, employee IDs, and card digits into consistent numbered placeholders (`[EMAIL-1]`, `[EMAIL-2]`, `[AWS_KEY_ID-1]`) prior to FM invocation (`ApplyGuardrail` `source: INPUT` defense-in-depth).
+   - **Cache-Safe Envelope & `guardContent` Isolation:** Place immutable system/runbook instructions before `cachePoint` (rejecting dynamic timestamps or template markers ahead of `cachePoint`), wrap anonymized forensic logs inside `guardContent` (`qualifiers: ["guard_content"]`) for selective `PROMPT_ATTACK` inspection, enforce `streamProcessingMode: "sync"` on streaming calls, and pin `toolChoice` to `emit_incident_triage_plan` with `temperature: 0`.
+   - **RAG Isolation & Diagnostic Gate:** Enforce server-side `andAll` metadata pre-filters (`tenant_id`, `namespace`), validate `HYBRID` search compatibility (OpenSearch only vs. `SEMANTIC` on `aurora-pgvector`), isolate authenticated scope in `sessionAttributes` (blocking sensitive keys in `promptSessionAttributes`), diagnose **Retrieval Failure** (safe abstention on low context coverage) vs. **Generation Failure** (blocking low `GROUNDING` hallucinations despite high coverage) plus **Automated Reasoning** contradictions, and require **`RETURN_CONTROL` human confirmation** for any state-mutating remediation action.
+
+## Tradeoffs & Consequences
+
+- **Latency vs. Zero Unverified Token Leakage:** Setting `streamProcessingMode: "sync"` on `ConverseStream` buffers chunks per Guardrail evaluation unit, slightly increasing time-to-first-token (TTFT) compared to asynchronous streaming, in exchange for guaranteeing zero unverified or policy-violating text reaches operator consoles.
+- **Ingestion Network Separation:** Because `bedrock-agent` is excluded from the runtime VPC tier, asynchronous Knowledge Base sync pipelines (`StartIngestionJob` / `DeleteKnowledgeBaseDocuments`) cannot run inside application pods and must execute from a dedicated ingestion administration boundary.
+- **FinOps & Regional Governance:** Requiring Application Inference Profiles prevents ad-hoc calls to raw foundation model IDs; onboarding a new model family requires updating the Terraform governance contract (`/aegis/genai/governance/*`). Cross-region inference profiles may only route across regions permitted by `DenyOperationsOutsideApprovedRegions` in the Organizations SCP.
