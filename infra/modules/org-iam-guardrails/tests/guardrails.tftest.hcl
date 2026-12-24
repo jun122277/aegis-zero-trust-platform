@@ -76,8 +76,8 @@ run "plan_scp_attachment_to_organization_root" {
   }
 
   assert {
-    condition     = strcontains(output.scp_policy_json, "DenyDisablingSecurityAndAuditControls")
-    error_message = "SCP must deny disabling CloudTrail, GuardDuty, Config, and S3 Public Access Block."
+    condition     = strcontains(output.scp_policy_json, "DenyDisablingSecurityAndAuditControls") && strcontains(output.scp_policy_json, "bedrock:DeleteModelInvocationLoggingConfiguration") && strcontains(output.scp_policy_json, "bedrock:DeleteGuardrail")
+    error_message = "SCP must deny disabling CloudTrail, GuardDuty, Config, S3 Public Access Block, Bedrock Guardrails, and Model Invocation Logging."
   }
 
   assert {
@@ -112,8 +112,8 @@ run "provision_oidc_role_and_permissions_boundary" {
   }
 
   assert {
-    condition     = strcontains(aws_iam_policy.workload_boundary.policy, "DenyCreatingUnboundedIamRoles") && strcontains(aws_iam_policy.workload_boundary.policy, "DenyRemovingOrReplacingRoleBoundary")
-    error_message = "Permissions boundary must block unbounded role creation and boundary removal."
+    condition     = strcontains(aws_iam_policy.workload_boundary.policy, "DenyCreatingUnboundedIamRoles") && strcontains(aws_iam_policy.workload_boundary.policy, "DenyRemovingOrReplacingRoleBoundary") && strcontains(aws_iam_policy.workload_boundary.policy, "DenyBedrockGuardrailAndCostTampering")
+    error_message = "Permissions boundary must block unbounded role creation, boundary removal, and Bedrock guardrail/logging/PT tampering."
   }
 
   assert {

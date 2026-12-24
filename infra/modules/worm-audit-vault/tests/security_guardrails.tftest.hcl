@@ -76,7 +76,12 @@ run "provision_isolated_worm_vault" {
   }
 
   assert {
-    condition     = strcontains(aws_kms_key.audit.policy, "AllowWorkloadEncryptOnlyWithConfusedDeputyGuard")
-    error_message = "KMS key policy must enforce encrypt-only access with Confused Deputy guard."
+    condition     = strcontains(aws_kms_key.audit.policy, "AllowWorkloadEncryptOnlyWithConfusedDeputyGuard") && strcontains(aws_kms_key.audit.policy, "AllowBedrockInvocationLoggingEncryptOnly")
+    error_message = "KMS key policy must enforce encrypt-only access with Confused Deputy guard for workload and Bedrock Invocation Logging."
+  }
+
+  assert {
+    condition     = strcontains(aws_s3_bucket_policy.worm.policy, "bedrock-invocations/*") && strcontains(aws_s3_bucket_policy.worm.policy, "logging.bedrock.amazonaws.com")
+    error_message = "WORM bucket policy must enforce KMS-encrypted append-only retention for Bedrock Model Invocation Logs."
   }
 }
