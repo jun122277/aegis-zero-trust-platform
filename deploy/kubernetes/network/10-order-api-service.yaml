@@ -1,0 +1,19 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: order-api
+  namespace: aegis
+  labels:
+    app.kubernetes.io/name: order-api
+spec:
+  type: ClusterIP
+  # Pairs with internal/policy/guard.go: patching security.aegis.io/traffic=drained
+  # removes a compromised Pod from EndpointSlice routing without killing the Pod.
+  selector:
+    app.kubernetes.io/name: order-api
+    security.aegis.io/traffic: active
+  ports:
+    - name: http
+      protocol: TCP
+      port: 8080
+      targetPort: 8080

@@ -17,7 +17,7 @@
 ```mermaid
 flowchart TB
     subgraph CI["1. Shift-Left Supply Chain, IaC & GenAI Policy Gates (GitHub Actions OIDC)"]
-        GHA["gosec / govulncheck / Trivy / Cosign SPDX SBOM / bedrock-triage-guard"]
+        GHA["gosec / govulncheck / Trivy / Cosign SPDX SBOM / bedrock-triage-guard / netpolicy-guard"]
         TFT["terraform test (27 runs / 18 expect_failures) & Live 0-Destroy Split Proof"]
     end
 
@@ -58,9 +58,9 @@ flowchart TB
 
 ## Key Security, DevOps, SRE & GenAI Highlights
 
-1. **Pod / EC2 を「Kill / Terminate」せず証跡を温存して即座に封じ込めるインシデント初動（CKS × AWS DOP Domain 5 × Go）**
+1. **Pod / EC2 を「Kill / Terminate」せず証跡を温存して即座に封じ込めるインシデント初動（CKS × Cilium eBPF/L7 × AWS DOP Domain 5 × Go）**
    - 侵害された Pod や EC2 を即削除（`delete` / `Terminate`）すると、メモリや `/proc` 上の揮発性フォレンジック証跡が消滅し、ReplicaSet / ASG が同じ脆弱性を持つ代替機を再起動し続けるだけで侵入経路が特定できません。
-   - Go 製 Quarantine Controller は、定数時間 HMAC-SHA256 署名検証と `kube-system` 等の誤隔離防止ガードを通過後、対象 Pod に `security.aegis.io/quarantine=isolated` ラベルを付与して Cilium NetworkPolicy で通信を遮断＆Service から切り離しつつ、別アカウントの WORM バケットへ証跡を即時退避します。さらに IAM 一時クレデンシャル漏洩時は `aws:TokenIssueTime` 条件付き明示的 `Deny` により発行済み STS セッションまで即時失効させる設計を採ります。
+   - Go 製 Quarantine Controller は、定数時間 HMAC-SHA256 署名検証と `kube-system` 等の誤隔離防止ガードを通過後、対象 Pod に `security.aegis.io/quarantine=isolated` および `security.aegis.io/traffic=drained` ラベルを付与。**Cilium `CiliumNetworkPolicy`（`ingressDeny` / `egressDeny` + L7 Envoy HTTP フィルタ + IMDS `169.254.169.254/32` & `fd00:ec2::254/128` 遮断）** と Service `EndpointSlice` ドレインが連動し、**コンテナ再起動 0 回のまま通信を完全遮断＆無停止フェイルオーバーする動作を CI 上の kind + Cilium 実クラスタで毎回実証**しています。さらに Go 製 **`netpolicy-guard`** が「K8s 標準 NetworkPolicy の加算 Allow による隔離バイパス」や「L4 ルール混在による Cilium L7 無効化」を機械的に拒否します。
 2. **ゼロトラスト生成 AI インシデントトリアージと Bedrock 4-Plane ガバナンス（AWS AIP-C01 Domains 1–5 × Go × Terraform）**
    - **4 種 PrivateLink の Data / Control Plane 分離**: Amazon Bedrock の 4 系統エンドポイントのうち、ランタイム VPC 層には実行系の **`bedrock-runtime`** と **`bedrock-agent-runtime`** のみを公開し、管理系の `bedrock` / `bedrock-agent` を `terraform test` レベルで排除して侵害ワークロードからの Guardrail 改ざんやログ停止を遮断します。
    - **予防的 IAM / SCP・FinOps・WORM 全文監査**: 生の基盤モデル ARN 直叩きや `DRAFT` ガードレール参照を禁止し、コスト配分タグ付きの **Application Inference Profile ARN** と `bedrock:GuardrailIdentifier`（承認済み数値バージョン固定）を IAM `Condition` で強制。CloudTrail には一切記録されないプロンプト・応答全文を **Bedrock Model Invocation Logging** で別アカウント S3 WORM（`bedrock-invocations/*`）へ一方向暗号化保管します。
@@ -81,23 +81,29 @@ flowchart TB
 ```text
 aegis-zero-trust-platform/
 ├── .github/
-│   ├── workflows/ci.yml              # Go SAST/Race + Cosign/SBOM + kind CEL Admission + LocalStack CI
+│   ├── workflows/ci.yml              # Go SAST/Race + Cosign/SBOM + kind Cilium L7/Quarantine + LocalStack CI
 │   └── scripts/
+│       ├── verify-cilium-zero-trust.sh        # kind K8s 1.32 + Cilium 1.16 L7 (403) / IMDS遮断 / 無殺傷隔離実証
 │       ├── verify-container-supply-chain.sh   # CKS restricted 実動スモーク + Trivy + Cosign SBOM 署名実証
 │       ├── verify-kubernetes-admission.sh     # kind K8s 1.32 上での CEL Admission & PSA 許可/拒否8件実証
 │       ├── verify-scp-enforcement.sh          # Organizations メンバーアカウントでの SCP 許可/拒否実証
 │       └── verify-zero-destroy-state-split.sh # モノリス→2 State 無停止分割 (0 destroy) & SSM 契約実証
 ├── apps/
+│   ├── netprobe/Dockerfile           # Distroless non-root (65532:65532) ゼロシェル L7/IMDS 検証プローブ
 │   └── order-api/Dockerfile          # Distroless non-root (65532:65532) マルチステージコンテナ定義
 ├── cmd/
 │   ├── bedrock-triage-guard/         # Go: AWS AIP-C01 Bedrock トリアージ安全ポリシー & Grounding 検証 CLI
+│   ├── netpolicy-guard/              # Go: Cilium L7 シャドウ化・隔離バイパス防止ネットワーク監査 CLI
+│   ├── netprobe/                     # Go: Distroless Pod 内 E2E 通信・L7 ステータス検証バイナリ
 │   ├── order-api/                    # Go: Order API エントリポイント & 内蔵 Distroless ヘルスチェック
 │   └── supplychain-guard/            # Go: @sha256 ダイジェスト固定 & SPDX SBOM 攻撃面ポリシー検証 CLI
 ├── deploy/
-│   └── kubernetes/admission/         # Kubernetes ValidatingAdmissionPolicy (CEL) + PSA restricted & 検証 fixtures
+│   └── kubernetes/
+│       ├── admission/                # Kubernetes ValidatingAdmissionPolicy (CEL) + PSA restricted & 検証 fixtures
+│       └── network/                  # Cilium eBPF IMDS/Quarantine Deny + L7 HTTP Filter + Drain-aware Service
 ├── docs/
 │   ├── threat-model.md               # MITRE ATT&CK / ATLAS × AWS SAP/DOP/AIP × CKS 多層防御マトリクス
-│   └── adr/                          # Architecture Decision Records (ADR-0001〜0007)
+│   └── adr/                          # Architecture Decision Records (ADR-0001〜0008)
 ├── infra/
 │   ├── modules/
 │   │   ├── worm-audit-vault/         # 一方向暗号化 KMS CMK + S3 Object Lock (WORM: Forensics & Bedrock Logs)
@@ -113,6 +119,7 @@ aegis-zero-trust-platform/
 │       └── genai-governance/         # Bedrock GenAI 統制 State (SSM 契約経由で Workload VPC へ疎結合接続)
 └── internal/
     ├── bedrockguard/                 # Go: PII 事前トークナイズ / cachePoint / guardContent / RAG & Grounding 検証
+    ├── netpolicy/                    # Go: 加算 Allow 隔離バイパス・L4/L7 シャドウ化・IMDS Deny 静的監査
     ├── orderapi/                     # Go: セキュア Order API (slog 機密マスク監査ログ / OpenMetrics / SSRF 防御)
     ├── policy/                       # Go: リプレイ耐性 HMAC 検証 & Critical Namespace 誤隔離防止ガード
     └── supplychain/                  # Go: OCI @sha256 ダイジェスト検証 & SPDX-2.x SBOM 禁止パッケージ検査
@@ -120,6 +127,7 @@ aegis-zero-trust-platform/
 
 ## Documentation & Design Records
 
+- [ADR-0008: Cilium eBPF/L7 zero-trust network policies, explicit IMDS egress deny, and no-kill label quarantine](docs/adr/0008-cilium-ebpf-l7-zero-trust-and-no-kill-quarantine.md)
 - [ADR-0007: Zero-Trust Amazon Bedrock incident triage, 4-plane PrivateLink separation, and AIP-C01 guardrails](docs/adr/0007-bedrock-genai-privatelink-guardrails-and-triage.md)
 - [ADR-0006: Kubernetes native CEL admission guardrails and webhook availability tradeoffs](docs/adr/0006-kubernetes-native-admission-policy.md)
 - [Threat Model (MITRE ATT&CK / ATLAS & AWS SAP / DOP / AIP-C01 Coverage Matrix)](docs/threat-model.md)
