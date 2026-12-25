@@ -137,6 +137,27 @@ jobs:
             exit 1
           fi
 
+      - name: Verify netpolicy-guard CLI negative quarantine-bypass & L4-shadowing controls
+        run: |
+          go build -o "${RUNNER_TEMP}/netpolicy-guard" ./cmd/netpolicy-guard
+          if "${RUNNER_TEMP}/netpolicy-guard" -namespace aegis <<'EOF' >/dev/null 2>&1; then
+          {
+            "apiVersion": "v1",
+            "kind": "List",
+            "items": [
+              {
+                "apiVersion": "v1",
+                "kind": "Service",
+                "metadata": {"name": "order-api", "namespace": "aegis"},
+                "spec": {"selector": {"app.kubernetes.io/name": "order-api"}}
+              }
+            ]
+          }
+          EOF
+            echo "::error::netpolicy-guard unexpectedly accepted non-draining Service / incomplete bundle!"
+            exit 1
+          fi
+
   container-supply-chain-security:
     name: Container CKS Smoke, Trivy CVE, SPDX SBOM & Cosign Attestation
     runs-on: ubuntu-latest
@@ -166,20 +187,26 @@ jobs:
           retention-days: 14
 
   kubernetes-admission-policy:
-    name: Kubernetes CEL Admission & PSA Restricted
+    name: Kubernetes CEL Admission, Cilium L7 & No-Kill Quarantine
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Create Kubernetes 1.32 test cluster
-        uses: helm/kind-action@v1.10.0
+      - name: Setup Go 1.26
+        uses: actions/setup-go@v5
         with:
-          version: v0.26.0
-          node_image: kindest/node:v1.32.2
+          go-version: "1.26.x"
 
-      - name: Verify native admission positive and negative controls
-        run: bash .github/scripts/verify-kubernetes-admission.sh
+      - name: Install kind v0.26.0
+        run: |
+          curl -fsSLo "${RUNNER_TEMP}/kind" https://kind.sigs.k8s.io/dl/v0.26.0/kind-linux-amd64
+          chmod +x "${RUNNER_TEMP}/kind"
+          sudo mv "${RUNNER_TEMP}/kind" /usr/local/bin/kind
+          kind version
+
+      - name: Verify CEL Admission, Cilium L7 Zero-Trust, IMDS Block & Live No-Kill Quarantine
+        run: bash .github/scripts/verify-cilium-zero-trust.sh
 
   terraform-multiaccount-security:
     name: Terraform Trivy IaC & LocalStack Multi-Account Guardrail Tests
@@ -392,12 +419,12 @@ jobs:
               '| Layer / Gate | Result | Verification Detail |',
               '|---|---|---|',
               '| `gofmt -s` & `go vet` | ✅ Passed | Idiomatic Go AST & static analysis clean |',
-              '| `go test -race -cover` | ✅ Passed | Coverage: **`' + cov + '`** (`policy` + `orderapi` + `supplychain` + `bedrockguard` race & guardrails) |',
+              '| `go test -race -cover` | ✅ Passed | Coverage: **`' + cov + '`** (`policy` + `orderapi` + `supplychain` + `bedrockguard` + `netpolicy` race & guardrails) |',
               '| `gosec` & `govulncheck` | ✅ Passed | 0 SAST findings / 0 known Go CVEs (pure Go 1.26 stdlib) |',
               '| Bedrock AIP-C01 Triage Guard | ✅ Passed | Pre-FM PII redaction, `cachePoint` prefix guard, `guardContent`, OpenSearch/`pgvector` RAG & `RETURN_CONTROL` |',
               '| Container CKS Runtime Smoke | ✅ Passed | Distroless `65532:65532`, no `/bin/sh`, `--read-only --cap-drop=ALL --security-opt=no-new-privileges` |',
               '| Container CVE, SPDX SBOM & Cosign | ✅ Passed | `trivy image` 0 HIGH/CRITICAL + `cosign sign/attest` `@sha256` + Go `supplychain-guard` (3 negatives) |',
-              '| Kubernetes Native Admission | ✅ Passed | Kubernetes 1.32 CEL policy + PSA `restricted`; digest-positive and mutable/privileged/hostPath/root negative cases |',
+              '| K8s CEL Admission & Cilium Quarantine | ✅ Passed | K8s 1.32 CEL + Cilium 1.16 L7 (`403` block), IMDS `169.254.169.254` deny & live No-Kill `quarantine=isolated` (`restarts=0`) |',
               '| `terraform fmt` & `trivy config` | ✅ Passed | 0 HIGH/CRITICAL misconfigurations in `infra/` & `apps/` (Distroless non-root) |',
               '| `terraform test` (LocalStack) | ✅ Passed | WORM 4/4 + org 5/5 + network 6/6 + compute 5/5 + genai-bedrock 7/7 (18 negative `expect_failures`) |',
               '| Zero-Destroy State Split & SSM Contract | ✅ Passed | Live monolith → `workload-network` + `workload-platform` (`10 imported`, `10 forgotten destroy=false`, `6 moved`, **`0 destroyed`**, 7 SSM parameters) |',
