@@ -1,0 +1,31 @@
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: aegis-imds-egress-deny
+  namespace: aegis
+spec:
+  # Defense-in-depth against SSRF credential theft (MITRE ATT&CK T1552.005):
+  # Cilium eBPF egressDeny overrides any permissive egress rule in the namespace.
+  endpointSelector: {}
+  egressDeny:
+    - toCIDR:
+        - 169.254.169.254/32
+        - fd00:ec2::254/128
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: aegis-quarantine-hard-isolation
+  namespace: aegis
+spec:
+  # Pairs with internal/policy/guard.go: patching security.aegis.io/quarantine=isolated
+  # severs all ingress and egress packets in eBPF while keeping volatile /proc memory intact.
+  endpointSelector:
+    matchLabels:
+      security.aegis.io/quarantine: isolated
+  ingressDeny:
+    - fromEntities:
+        - all
+  egressDeny:
+    - toEntities:
+        - all

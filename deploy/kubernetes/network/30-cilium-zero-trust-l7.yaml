@@ -1,0 +1,88 @@
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: order-api-l7-http-guard
+  namespace: aegis
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: order-api
+    matchExpressions:
+      - key: security.aegis.io/quarantine
+        operator: NotIn
+        values:
+          - isolated
+  ingress:
+    - fromEndpoints:
+        - matchLabels:
+            app.kubernetes.io/name: aegis-gateway
+          matchExpressions:
+            - key: security.aegis.io/quarantine
+              operator: NotIn
+              values:
+                - isolated
+      toPorts:
+        - ports:
+            - port: "8080"
+              protocol: TCP
+          rules:
+            http:
+              - method: "^GET$"
+                path: "^/healthz$"
+              - method: "^GET$"
+                path: "^/readyz$"
+              - method: "^GET$"
+                path: "^/metrics$"
+              - method: "^POST$"
+                path: "^/v1/orders$"
+              - method: "^GET$"
+                path: "^/v1/orders/[A-Za-z0-9_-]+$"
+  egress:
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: kube-system
+            k8s-app: kube-dns
+      toPorts:
+        - ports:
+            - port: "53"
+              protocol: UDP
+            - port: "53"
+              protocol: TCP
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: aegis-gateway-egress-guard
+  namespace: aegis
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: aegis-gateway
+    matchExpressions:
+      - key: security.aegis.io/quarantine
+        operator: NotIn
+        values:
+          - isolated
+  egress:
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: kube-system
+            k8s-app: kube-dns
+      toPorts:
+        - ports:
+            - port: "53"
+              protocol: UDP
+            - port: "53"
+              protocol: TCP
+    - toEndpoints:
+        - matchLabels:
+            app.kubernetes.io/name: order-api
+          matchExpressions:
+            - key: security.aegis.io/quarantine
+              operator: NotIn
+              values:
+                - isolated
+      toPorts:
+        - ports:
+            - port: "8080"
+              protocol: TCP
