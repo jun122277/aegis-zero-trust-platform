@@ -1,0 +1,70 @@
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: aegis-system-imds-egress-deny
+  namespace: aegis-system
+spec:
+  endpointSelector: {}
+  egressDeny:
+    - toCIDR:
+        - 169.254.169.254/32
+        - fd00:ec2::254/128
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: quarantine-controller-zero-trust
+  namespace: aegis-system
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: quarantine-controller
+  ingress:
+    - fromEndpoints:
+        - matchLabels:
+            app.kubernetes.io/name: falco-forwarder
+      toPorts:
+        - ports:
+            - port: "8095"
+              protocol: TCP
+  egress:
+    - toEntities:
+        - kube-apiserver
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: kube-system
+            k8s-app: kube-dns
+      toPorts:
+        - ports:
+            - port: "53"
+              protocol: UDP
+            - port: "53"
+              protocol: TCP
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: falco-forwarder-egress-guard
+  namespace: aegis-system
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: falco-forwarder
+  egress:
+    - toEndpoints:
+        - matchLabels:
+            app.kubernetes.io/name: quarantine-controller
+      toPorts:
+        - ports:
+            - port: "8095"
+              protocol: TCP
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: kube-system
+            k8s-app: kube-dns
+      toPorts:
+        - ports:
+            - port: "53"
+              protocol: UDP
+            - port: "53"
+              protocol: TCP

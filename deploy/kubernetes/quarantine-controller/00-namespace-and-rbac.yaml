@@ -1,0 +1,68 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: aegis-system
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: v1.32
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/audit-version: v1.32
+    pod-security.kubernetes.io/warn: restricted
+    pod-security.kubernetes.io/warn-version: v1.32
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: quarantine-controller
+  namespace: aegis-system
+  labels:
+    app.kubernetes.io/name: quarantine-controller
+automountServiceAccountToken: false
+---
+# Least-privilege namespace-scoped Role (NOT a ClusterRole):
+# Grants ONLY "get" and "patch" on Pods inside the "aegis" workload namespace.
+# Even if quarantine-controller were compromised, Kubernetes RBAC physically forbids:
+#   - Deleting Pods ("delete" / "deletecollection" absent -> No-Kill invariant enforced by API server)
+#   - Reading Secrets or ConfigMaps
+#   - Touching kube-system, cilium, or aegis-system namespaces
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: aegis-pod-quarantine-patcher
+  namespace: aegis
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: aegis-pod-quarantine-patcher
+  namespace: aegis
+subjects:
+  - kind: ServiceAccount
+    name: quarantine-controller
+    namespace: aegis-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: aegis-pod-quarantine-patcher
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: quarantine-controller
+  namespace: aegis-system
+  labels:
+    app.kubernetes.io/name: quarantine-controller
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: quarantine-controller
+    security.aegis.io/traffic: active
+  ports:
+    - name: http
+      protocol: TCP
+      port: 8095
+      targetPort: 8095
