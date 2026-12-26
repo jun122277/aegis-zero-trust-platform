@@ -15,7 +15,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-echo "1/7 Starting local loopback OCI registry & kind Kubernetes 1.32 cluster (disableDefaultCNI=true)..."
+echo "1/8 Starting local loopback OCI registry & kind Kubernetes 1.32 cluster (disableDefaultCNI=true)..."
 docker rm --force "$registry_name" >/dev/null 2>&1 || true
 docker run -d --restart=always \
   -p "127.0.0.1:${registry_port}:5000" \
@@ -52,7 +52,7 @@ for node in $(kind get nodes --name "$cluster_name"); do
 EOF
 done
 
-echo "2/7 Installing Cilium ${cilium_version} (eBPF + Envoy L7 HTTP proxy)..."
+echo "2/8 Installing Cilium ${cilium_version} (eBPF + Envoy L7 HTTP proxy)..."
 helm repo add cilium https://helm.cilium.io/ >/dev/null
 helm repo update cilium >/dev/null
 helm install cilium cilium/cilium \
@@ -72,18 +72,35 @@ fi
 kubectl wait --for=condition=Ready nodes --all --timeout=180s
 kubectl -n kube-system rollout status deploy/coredns --timeout=180s
 
-echo "3/7 Verifying Kubernetes 1.32 CEL ValidatingAdmissionPolicy & PSA restricted controls..."
+echo "3/8 Verifying Kubernetes 1.32 CEL ValidatingAdmissionPolicy & PSA restricted controls..."
 bash "$root/.github/scripts/verify-kubernetes-admission.sh"
 
-echo "4/7 Applying Cilium Zero-Trust & No-Kill Quarantine manifests and auditing with Go netpolicy-guard..."
+echo "4/8 Applying Cilium Zero-Trust, Falco rules & least-privilege quarantine-controller RBAC..."
 kubectl apply -f "$root/deploy/kubernetes/network/"
 audit_report="$(kubectl get svc,networkpolicy,ciliumnetworkpolicy -n aegis -o json \
   | go run "$root/cmd/netpolicy-guard" -namespace aegis)"
 echo "Verified live cluster netpolicy-guard report: ${audit_report}"
 
-echo "5/7 Building & digest-pinning Distroless order-api and netprobe images..."
+kubectl apply -f "$root/deploy/kubernetes/quarantine-controller/"
+kubectl apply -f "$root/deploy/kubernetes/falco/falco-custom-rules.yaml"
+
+qctrl_sa="system:serviceaccount:aegis-system:quarantine-controller"
+can_get_aegis="$(kubectl auth can-i get pods -n aegis --as="$qctrl_sa" || true)"
+can_patch_aegis="$(kubectl auth can-i patch pods -n aegis --as="$qctrl_sa" || true)"
+can_delete_aegis="$(kubectl auth can-i delete pods -n aegis --as="$qctrl_sa" || true)"
+can_patch_kubesys="$(kubectl auth can-i patch pods -n kube-system --as="$qctrl_sa" || true)"
+can_get_secrets="$(kubectl auth can-i get secrets -n aegis --as="$qctrl_sa" || true)"
+
+if [[ "$can_get_aegis" != "yes" || "$can_patch_aegis" != "yes" || "$can_delete_aegis" != "no" || "$can_patch_kubesys" != "no" || "$can_get_secrets" != "no" ]]; then
+  echo "::error::Quarantine controller least-privilege RBAC check failed: get_aegis=${can_get_aegis} patch_aegis=${can_patch_aegis} delete_aegis=${can_delete_aegis} patch_kubesystem=${can_patch_kubesys} get_secrets=${can_get_secrets}" >&2
+  exit 1
+fi
+echo "Verified least-privilege RBAC: pods get/patch=yes, delete=no, kube-system=no, secrets=no."
+
+echo "5/8 Building & digest-pinning Distroless order-api, netprobe, and quarantine-controller images..."
 order_tag="localhost:${registry_port}/aegis/order-api:ci"
 probe_tag="localhost:${registry_port}/aegis/netprobe:ci"
+qctrl_tag="localhost:${registry_port}/aegis/quarantine-controller:ci"
 
 docker build --tag "$order_tag" --file "$root/apps/order-api/Dockerfile" "$root" >/dev/null
 docker push "$order_tag" >/dev/null
@@ -93,8 +110,25 @@ docker build --tag "$probe_tag" --file "$root/apps/netprobe/Dockerfile" "$root" 
 docker push "$probe_tag" >/dev/null
 probe_digest_ref="$(docker inspect --format='{{index .RepoDigests 0}}' "$probe_tag")"
 
-echo "Pinned order-api: ${order_digest_ref}"
-echo "Pinned netprobe:  ${probe_digest_ref}"
+docker build --tag "$qctrl_tag" --file "$root/apps/quarantine-controller/Dockerfile" "$root" >/dev/null
+docker push "$qctrl_tag" >/dev/null
+qctrl_digest_ref="$(docker inspect --format='{{index .RepoDigests 0}}' "$qctrl_tag")"
+
+echo "Pinned order-api:             ${order_digest_ref}"
+echo "Pinned netprobe:              ${probe_digest_ref}"
+echo "Pinned quarantine-controller: ${qctrl_digest_ref}"
+
+for _ in $(seq 1 15); do
+  if kubectl -n aegis-system get configmap kube-root-ca.crt >/dev/null 2>&1; then
+    break
+  fi
+  sleep 1
+done
+
+webhook_hmac_key="$(openssl rand -hex 32)"
+kubectl -n aegis-system delete secret quarantine-webhook-hmac --ignore-not-found >/dev/null
+kubectl -n aegis-system create secret generic quarantine-webhook-hmac \
+  --from-literal=key="${webhook_hmac_key}" >/dev/null
 
 cat >"${work_dir}/workloads.yaml" <<EOF
 apiVersion: v1
@@ -218,18 +252,132 @@ spec:
         readOnlyRootFilesystem: true
         capabilities:
           drop: ["ALL"]
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: quarantine-controller
+  namespace: aegis-system
+  labels:
+    app.kubernetes.io/name: quarantine-controller
+    security.aegis.io/traffic: active
+spec:
+  serviceAccountName: quarantine-controller
+  automountServiceAccountToken: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 65532
+    runAsGroup: 65532
+    fsGroup: 65532
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: quarantine-controller
+      image: ${qctrl_digest_ref}
+      args:
+        - "-addr=:8095"
+        - "-hmac-key-dir=/var/run/aegis/hmac"
+        - "-hmac-key-file=key"
+        - "-sa-dir=/var/run/aegis/sa"
+        - "-sa-ca-file=ca.crt"
+        - "-sa-jwt-file=jwt"
+        - "-forensic-spool-dir=/var/spool/aegis-forensics"
+        - "-workload-role-arn=arn:aws:iam::111111111111:role/aegis-workload-node-role"
+      ports:
+        - containerPort: 8095
+          protocol: TCP
+      readinessProbe:
+        exec:
+          command: ["/app/quarantine-controller", "-healthcheck", "-healthcheck-port=8095"]
+        initialDelaySeconds: 1
+        periodSeconds: 2
+      volumeMounts:
+        - name: kube-api-access
+          mountPath: /var/run/aegis/sa
+          readOnly: true
+        - name: webhook-hmac
+          mountPath: /var/run/aegis/hmac
+          readOnly: true
+        - name: forensic-spool
+          mountPath: /var/spool/aegis-forensics
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: ["ALL"]
+  volumes:
+    - name: kube-api-access
+      projected:
+        defaultMode: 292
+        sources:
+          - serviceAccountToken:
+              path: jwt
+              expirationSeconds: 3600
+          - configMap:
+              name: kube-root-ca.crt
+              items:
+                - key: ca.crt
+                  path: ca.crt
+    - name: webhook-hmac
+      secret:
+        secretName: quarantine-webhook-hmac
+        defaultMode: 292
+    - name: forensic-spool
+      emptyDir:
+        sizeLimit: 16Mi
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: falco-forwarder
+  namespace: aegis-system
+  labels:
+    app.kubernetes.io/name: falco-forwarder
+spec:
+  automountServiceAccountToken: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 65532
+    runAsGroup: 65532
+    fsGroup: 65532
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: netprobe
+      image: ${probe_digest_ref}
+      volumeMounts:
+        - name: webhook-hmac
+          mountPath: /var/run/aegis/hmac
+          readOnly: true
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: ["ALL"]
+  volumes:
+    - name: webhook-hmac
+      secret:
+        secretName: quarantine-webhook-hmac
+        defaultMode: 292
 EOF
 
 kubectl apply -f "${work_dir}/workloads.yaml"
 kubectl -n aegis wait --for=condition=Ready \
   pod/order-api-a pod/order-api-b pod/gateway-client pod/rogue-lateral-pod \
   --timeout=120s
+kubectl -n aegis-system wait --for=condition=Ready \
+  pod/quarantine-controller pod/falco-forwarder \
+  --timeout=120s
 
 pod_a_ip="$(kubectl -n aegis get pod order-api-a -o jsonpath='{.status.podIP}')"
 pod_b_ip="$(kubectl -n aegis get pod order-api-b -o jsonpath='{.status.podIP}')"
 pod_a_uid="$(kubectl -n aegis get pod order-api-a -o jsonpath='{.metadata.uid}')"
 
-echo "6/7 Verifying Cilium L7 HTTP allow/deny, lateral default-deny, and Cloud IMDS 169.254.169.254 block..."
+echo "6/8 Verifying Cilium L7 HTTP allow/deny, lateral default-deny, and Cloud IMDS 169.254.169.254 block..."
 l7_ready="false"
 for _ in $(seq 1 20); do
   if kubectl -n aegis exec gateway-client -- /app/netprobe \
@@ -287,12 +435,79 @@ if kubectl -n aegis exec gateway-client -- /app/netprobe \
   exit 1
 fi
 
-echo "7/7 Verifying live No-Kill Pod Quarantine (quarantine=isolated + traffic=drained)..."
-kubectl -n aegis label pod order-api-a \
-  security.aegis.io/quarantine=isolated \
-  security.aegis.io/traffic=drained \
-  --overwrite
+echo "7/8 Verifying Go quarantine-controller HMAC guard, kube-system DoS block, and live Falco webhook isolation..."
+qctrl_url="http://quarantine-controller.aegis-system.svc.cluster.local:8095"
+ctrl_ready="false"
+for _ in $(seq 1 20); do
+  if kubectl -n aegis-system exec falco-forwarder -- /app/netprobe \
+    -method GET \
+    -url "${qctrl_url}/readyz" \
+    -expect-status 200 \
+    -timeout 3s >/dev/null 2>&1; then
+    ctrl_ready="true"
+    break
+  fi
+  sleep 1
+done
+if [[ "$ctrl_ready" != "true" ]]; then
+  kubectl -n aegis-system logs quarantine-controller || true
+  echo "::error::falco-forwarder failed to reach quarantine-controller /readyz." >&2
+  exit 1
+fi
 
+# Negative Control A: Unsigned / forged Falco webhook must be rejected with HTTP 401 Unauthorized.
+kubectl -n aegis-system exec falco-forwarder -- /app/netprobe \
+  -method POST \
+  -url "${qctrl_url}/v1/alerts/falco" \
+  -body '{"uuid":"forged-001","rule":"Aegis Terminal Shell in Distroless Container","priority":"CRITICAL","output_fields":{"k8s.ns.name":"aegis","k8s.pod.name":"order-api-a"}}' \
+  -expect-status 401 \
+  -timeout 3s
+
+# Negative Control B: Signed Falco alert targeting kube-system must downgrade to ESCALATE_ONLY (0 self-DoS).
+kubectl -n aegis-system exec falco-forwarder -- /app/netprobe \
+  -method POST \
+  -url "${qctrl_url}/v1/alerts/falco" \
+  -body '{"uuid":"kubesys-dos-001","rule":"Aegis Host Kernel or Runtime Socket Escape Attempt","priority":"CRITICAL","output":"Escape attempt by ops@example.com","output_fields":{"k8s.ns.name":"kube-system","k8s.pod.name":"coredns"}}' \
+  -hmac-key-dir /var/run/aegis/hmac \
+  -hmac-key-file key \
+  -expect-status 200 \
+  -expect-body-contains '"action":"ESCALATE_ONLY"' \
+  -timeout 5s
+
+# Live Quarantine E2E: Signed Critical Falco alert triggers in-cluster Go quarantine-controller PATCH & WORM archival.
+if ! kubectl -n aegis-system exec falco-forwarder -- /app/netprobe \
+  -method POST \
+  -url "${qctrl_url}/v1/alerts/falco" \
+  -body '{"uuid":"live-breach-001","rule":"Aegis Terminal Shell in Distroless Container","priority":"CRITICAL","output":"Terminal shell spawned in order-api-a by ops@example.com using AKIAIOSFODNN7EXAMPLE","output_fields":{"k8s.ns.name":"aegis","k8s.pod.name":"order-api-a"}}' \
+  -hmac-key-dir /var/run/aegis/hmac \
+  -hmac-key-file key \
+  -expect-status 200 \
+  -expect-body-contains '"action":"QUARANTINE"' \
+  -timeout 5s; then
+  kubectl -n aegis-system logs quarantine-controller || true
+  exit 1
+fi
+
+# Idempotency Control: Re-delivering alert for already-isolated Pod returns SKIP_ALREADY_ISOLATED.
+kubectl -n aegis-system exec falco-forwarder -- /app/netprobe \
+  -method POST \
+  -url "${qctrl_url}/v1/alerts/falco" \
+  -body '{"uuid":"live-breach-dup-002","rule":"Aegis Terminal Shell in Distroless Container","priority":"CRITICAL","output_fields":{"k8s.ns.name":"aegis","k8s.pod.name":"order-api-a"}}' \
+  -hmac-key-dir /var/run/aegis/hmac \
+  -hmac-key-file key \
+  -expect-status 200 \
+  -expect-body-contains '"action":"SKIP_ALREADY_ISOLATED"' \
+  -timeout 5s
+
+# Verify OpenMetrics exposition on quarantine-controller records QUARANTINE and ESCALATE_ONLY decisions.
+kubectl -n aegis-system exec falco-forwarder -- /app/netprobe \
+  -method GET \
+  -url "${qctrl_url}/metrics" \
+  -expect-status 200 \
+  -expect-body-contains 'aegis_quarantine_controller_alerts_total{action="QUARANTINE",mitre_technique="T1059"} 1' \
+  -timeout 3s
+
+echo "8/8 Verifying live EndpointSlice drain, Cilium eBPF isolation, WORM annotation, and No-Kill pod survival..."
 drained="false"
 for _ in $(seq 1 20); do
   ep_ips="$(kubectl -n aegis get endpointslices -l kubernetes.io/service-name=order-api -o jsonpath='{.items[*].endpoints[*].addresses[*]}')"
@@ -332,25 +547,26 @@ kubectl -n aegis exec gateway-client -- /app/netprobe \
   -expect-status 200 \
   -timeout 3s
 
-# No-Kill forensic preservation assertion: order-api-a must remain Running with identical UID and 0 restarts.
+# No-Kill forensic preservation assertion: order-api-a must remain Running with identical UID, 0 restarts, and WORM key annotation.
 post_phase="$(kubectl -n aegis get pod order-api-a -o jsonpath='{.status.phase}')"
 post_uid="$(kubectl -n aegis get pod order-api-a -o jsonpath='{.metadata.uid}')"
 post_restarts="$(kubectl -n aegis get pod order-api-a -o jsonpath='{.status.containerStatuses[0].restartCount}')"
+worm_key="$(kubectl -n aegis get pod order-api-a -o go-template='{{index .metadata.annotations "security.aegis.io/forensic-worm-key"}}')"
 
-if [[ "$post_phase" != "Running" || "$post_uid" != "$pod_a_uid" || "$post_restarts" != "0" ]]; then
-  echo "::error::No-Kill invariant violated on quarantined order-api-a! phase=${post_phase} uid=${post_uid} (expected ${pod_a_uid}) restarts=${post_restarts}" >&2
+if [[ "$post_phase" != "Running" || "$post_uid" != "$pod_a_uid" || "$post_restarts" != "0" || -z "$worm_key" ]]; then
+  echo "::error::No-Kill or WORM forensic invariant violated on quarantined order-api-a! phase=${post_phase} uid=${post_uid} (expected ${pod_a_uid}) restarts=${post_restarts} worm_key=${worm_key}" >&2
   exit 1
 fi
 
 if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
   {
-    echo "## Cilium eBPF & L7 Zero-Trust Network + No-Kill Quarantine Verification"
+    echo "## Cilium eBPF & L7 Zero-Trust + Go Auto-Quarantine Controller Live Verification"
     echo "- **Cluster**: Kubernetes \`v1.32.2\` (\`disableDefaultCNI: true\`) + **Cilium \`v${cilium_version}\`** (eBPF + Envoy L7)"
-    echo "- **Native Admission**: CEL \`ValidatingAdmissionPolicy\` + PSA \`restricted\` (1 positive + 8 negatives + 4 live Distroless pods)"
-    echo "- **L7 HTTP Allow/Deny**: \`GET /healthz\` (\`200\`) & \`POST /v1/orders\` (\`201\`) allowed; unapproved \`DELETE /admin/wipe\` blocked with Cilium L7 **\`403 Forbidden\`**"
-    echo "- **Lateral & IMDS Containment**: Unapproved pod lateral movement dropped; Cloud IMDS \`169.254.169.254/32\` egress dropped"
+    echo "- **Native Admission & RBAC**: CEL \`ValidatingAdmissionPolicy\` + PSA \`restricted\` + Least-Privilege RBAC (\`get/patch=yes\`, \`delete=no\`, \`kube-system=no\`, \`secrets=no\`)"
+    echo "- **L7 HTTP & IMDS Containment**: \`GET /healthz\` (\`200\`) & \`POST /v1/orders\` (\`201\`) allowed; \`DELETE /admin/wipe\` blocked with **\`403 Forbidden\`**; Cloud IMDS \`169.254.169.254/32\` dropped"
+    echo "- **Go Auto-Quarantine Controller**: Forged webhook rejected (\`401\`); \`kube-system\` DoS blocked (\`ESCALATE_ONLY\`); signed Critical Falco alert triggered live Pod PATCH & PII-scrubbed WORM record (\`${worm_key}\`)"
     echo "- **No-Kill Quarantine (\`order-api-a\`)**: Drained from \`EndpointSlice\` (traffic served by \`order-api-b\`), direct Pod IP \`${pod_a_ip}\` severed, process kept **\`Running\`** (\`UID=${post_uid}\`, \`restarts=0\`) for volatile forensics"
   } >> "$GITHUB_STEP_SUMMARY"
 fi
 
-echo "Cilium Zero-Trust L7, IMDS block, and No-Kill quarantine verification passed."
+echo "Cilium Zero-Trust L7, IMDS block, and Go quarantine-controller live No-Kill verification passed."
