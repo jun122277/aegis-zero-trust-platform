@@ -1,0 +1,81 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: aegis-falco-custom-rules
+  namespace: aegis-system
+  labels:
+    app.kubernetes.io/part-of: aegis-zero-trust-platform
+    app.kubernetes.io/component: runtime-detection
+data:
+  aegis_rules.yaml: |
+    # Aegis Zero-Trust Custom Falco Runtime Rules (CKS × MITRE ATT&CK Containers/Cloud)
+    # Tuned for Distroless (0-shell) microservices in the "aegis" workload namespace.
+
+    - list: aegis_shell_binaries
+      items: [ash, bash, csh, dash, ksh, sh, tcsh, zsh, busybox]
+
+    - list: aegis_sensitive_credential_paths
+      items:
+        - /etc/shadow
+        - /etc/sudoers
+        - /var/run/secrets/kubernetes.io/serviceaccount/token
+        - /run/secrets/kubernetes.io/serviceaccount/token
+
+    - list: aegis_host_escape_devices
+      items:
+        - /dev/mem
+        - /dev/kmem
+        - /run/containerd/containerd.sock
+        - /var/run/docker.sock
+
+    - macro: aegis_monitored_container
+      condition: (container.id != host and k8s.ns.name != "")
+
+    - rule: Aegis Terminal Shell in Distroless Container
+      desc: Detect interactive or reverse shell execution inside a zero-shell workload container (MITRE ATT&CK T1059).
+      condition: >
+        spawned_process
+        and aegis_monitored_container
+        and proc.name in (aegis_shell_binaries)
+      output: >
+        Terminal shell spawned in container (user=%user.name pod=%k8s.pod.name ns=%k8s.ns.name
+        container=%container.id cmdline=%proc.cmdline image=%container.image.repository)
+      priority: CRITICAL
+      tags: [container, mitre_execution, T1059, aegis_quarantine]
+
+    - rule: Aegis Read Sensitive Credential or ServiceAccount File
+      desc: Detect unauthorized read of /etc/shadow or Kubernetes ServiceAccount credentials (MITRE ATT&CK T1003 / T1528).
+      condition: >
+        open_read
+        and aegis_monitored_container
+        and fd.name in (aegis_sensitive_credential_paths)
+        and not proc.name in (pause)
+      output: >
+        Sensitive credential file read (file=%fd.name user=%user.name pod=%k8s.pod.name
+        ns=%k8s.ns.name container=%container.id cmdline=%proc.cmdline)
+      priority: CRITICAL
+      tags: [container, mitre_credential_access, T1003, T1528, aegis_quarantine]
+
+    - rule: Aegis Host Kernel or Runtime Socket Escape Attempt
+      desc: Detect container access to raw host memory devices or container runtime sockets (MITRE ATT&CK T1611).
+      condition: >
+        (open_read or open_write)
+        and aegis_monitored_container
+        and fd.name in (aegis_host_escape_devices)
+      output: >
+        Container escape device or socket access (target=%fd.name user=%user.name pod=%k8s.pod.name
+        ns=%k8s.ns.name container=%container.id cmdline=%proc.cmdline)
+      priority: CRITICAL
+      tags: [container, mitre_privilege_escalation, T1611, aegis_quarantine]
+
+    - rule: Aegis Cloud Instance Metadata Service Probe
+      desc: Detect outbound connection attempt from container to AWS EC2 IMDS IPv4/IPv6 (MITRE ATT&CK T1552.005).
+      condition: >
+        outbound
+        and aegis_monitored_container
+        and (fd.sip = "169.254.169.254" or fd.sip = "fd00:ec2::254")
+      output: >
+        Cloud IMDS connection attempt from container (dest=%fd.sip:%fd.sport pod=%k8s.pod.name
+        ns=%k8s.ns.name container=%container.id cmdline=%proc.cmdline)
+      priority: CRITICAL
+      tags: [cloud, mitre_credential_access, T1552.005, aegis_quarantine]
