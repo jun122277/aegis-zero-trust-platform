@@ -89,21 +89,25 @@ aegis-zero-trust-platform/
 │       ├── verify-scp-enforcement.sh          # Organizations メンバーアカウントでの SCP 許可/拒否実証
 │       └── verify-zero-destroy-state-split.sh # モノリス→2 State 無停止分割 (0 destroy) & SSM 契約実証
 ├── apps/
-│   ├── netprobe/Dockerfile           # Distroless non-root (65532:65532) ゼロシェル L7/IMDS 検証プローブ
-│   └── order-api/Dockerfile          # Distroless non-root (65532:65532) マルチステージコンテナ定義
+│   ├── netprobe/Dockerfile               # Distroless non-root (65532:65532) ゼロシェル L7/IMDS/HMAC 検証プローブ
+│   ├── order-api/Dockerfile              # Distroless non-root (65532:65532) マルチステージコンテナ定義
+│   └── quarantine-controller/Dockerfile  # Distroless non-root (65532:65532) Go 自動隔離 & WORM 保全コントローラ
 ├── cmd/
 │   ├── bedrock-triage-guard/         # Go: AWS AIP-C01 Bedrock トリアージ安全ポリシー & Grounding 検証 CLI
 │   ├── netpolicy-guard/              # Go: Cilium L7 シャドウ化・隔離バイパス防止ネットワーク監査 CLI
-│   ├── netprobe/                     # Go: Distroless Pod 内 E2E 通信・L7 ステータス検証バイナリ
+│   ├── netprobe/                     # Go: Distroless Pod 内 E2E 通信・HMAC Webhook 署名検証バイナリ
 │   ├── order-api/                    # Go: Order API エントリポイント & 内蔵 Distroless ヘルスチェック
+│   ├── quarantine-controller/        # Go: Falco Webhook 署名検証・Projected SA 無殺傷 Patch・WORM 保全サーバ
 │   └── supplychain-guard/            # Go: @sha256 ダイジェスト固定 & SPDX SBOM 攻撃面ポリシー検証 CLI
 ├── deploy/
 │   └── kubernetes/
 │       ├── admission/                # Kubernetes ValidatingAdmissionPolicy (CEL) + PSA restricted & 検証 fixtures
-│       └── network/                  # Cilium eBPF IMDS/Quarantine Deny + L7 HTTP Filter + Drain-aware Service
+│       ├── falco/                    # CKS カスタム Falco ランタイム検知ルール (T1059 / T1003 / T1611 / T1552.005)
+│       ├── network/                  # Cilium eBPF IMDS/Quarantine Deny + L7 HTTP Filter + Drain-aware Service
+│       └── quarantine-controller/    # aegis-system 最小権限 RBAC (pods get/patch のみ・delete 不可) & Cilium 制御
 ├── docs/
 │   ├── threat-model.md               # MITRE ATT&CK / ATLAS × AWS SAP/DOP/AIP × CKS 多層防御マトリクス
-│   └── adr/                          # Architecture Decision Records (ADR-0001〜0008)
+│   └── adr/                          # Architecture Decision Records (ADR-0001〜0009)
 ├── infra/
 │   ├── modules/
 │   │   ├── worm-audit-vault/         # 一方向暗号化 KMS CMK + S3 Object Lock (WORM: Forensics & Bedrock Logs)
@@ -122,11 +126,13 @@ aegis-zero-trust-platform/
     ├── netpolicy/                    # Go: 加算 Allow 隔離バイパス・L4/L7 シャドウ化・IMDS Deny 静的監査
     ├── orderapi/                     # Go: セキュア Order API (slog 機密マスク監査ログ / OpenMetrics / SSRF 防御)
     ├── policy/                       # Go: リプレイ耐性 HMAC 検証 & Critical Namespace 誤隔離防止ガード
+    ├── quarantine/                   # Go: Projected SA TLS Pod Patcher / SigV4 S3 WORM / STS TokenIssueTime 失効
     └── supplychain/                  # Go: OCI @sha256 ダイジェスト検証 & SPDX-2.x SBOM 禁止パッケージ検査
 ```
 
 ## Documentation & Design Records
 
+- [ADR-0009: Pure-Go Falco Auto-Quarantine Controller, Least-Privilege No-Delete RBAC, and Fail-Safe WORM Forensics](docs/adr/0009-go-quarantine-controller-least-privilege-rbac-and-worm-forensics.md)
 - [ADR-0008: Cilium eBPF/L7 zero-trust network policies, explicit IMDS egress deny, and no-kill label quarantine](docs/adr/0008-cilium-ebpf-l7-zero-trust-and-no-kill-quarantine.md)
 - [ADR-0007: Zero-Trust Amazon Bedrock incident triage, 4-plane PrivateLink separation, and AIP-C01 guardrails](docs/adr/0007-bedrock-genai-privatelink-guardrails-and-triage.md)
 - [ADR-0006: Kubernetes native CEL admission guardrails and webhook availability tradeoffs](docs/adr/0006-kubernetes-native-admission-policy.md)
