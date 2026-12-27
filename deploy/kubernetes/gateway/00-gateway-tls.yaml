@@ -1,0 +1,35 @@
+apiVersion: gateway.networking.k8s.io/v1
+kind: GatewayClass
+metadata:
+  name: aegis-cilium
+  labels:
+    app.kubernetes.io/part-of: aegis-zero-trust-platform
+spec:
+  controllerName: io.cilium/gateway-controller
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: aegis-edge-gateway
+  namespace: aegis
+  labels:
+    app.kubernetes.io/name: aegis-gateway
+    app.kubernetes.io/part-of: aegis-zero-trust-platform
+spec:
+  gatewayClassName: aegis-cilium
+  listeners:
+    - name: https
+      hostname: orders.aegis.internal
+      port: 443
+      protocol: HTTPS
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - group: ""
+            kind: Secret
+            name: aegis-edge-tls
+        options:
+          aegis.io/min-tls-version: TLSv1.3
+      allowedRoutes:
+        namespaces:
+          from: Same

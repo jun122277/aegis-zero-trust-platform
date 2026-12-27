@@ -1,0 +1,78 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: order-api-stable
+  namespace: aegis
+  labels:
+    app.kubernetes.io/name: order-api
+    app.kubernetes.io/track: stable
+spec:
+  type: ClusterIP
+  # Requires security.aegis.io/traffic=active so quarantined Pods drain immediately without deletion.
+  selector:
+    app.kubernetes.io/name: order-api
+    app.kubernetes.io/track: stable
+    security.aegis.io/traffic: active
+  ports:
+    - name: http
+      protocol: TCP
+      port: 8080
+      targetPort: 8080
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: order-api-canary
+  namespace: aegis
+  labels:
+    app.kubernetes.io/name: order-api
+    app.kubernetes.io/track: canary
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: order-api
+    app.kubernetes.io/track: canary
+    security.aegis.io/traffic: active
+  ports:
+    - name: http
+      protocol: TCP
+      port: 8080
+      targetPort: 8080
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: order-api-canary
+  namespace: aegis
+  labels:
+    app.kubernetes.io/name: order-api
+    app.kubernetes.io/part-of: aegis-zero-trust-platform
+  annotations:
+    security.aegis.io/canary-state: progressive-10pct
+spec:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: aegis-edge-gateway
+      sectionName: https
+  hostnames:
+    - orders.aegis.internal
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /v1/orders
+        - path:
+            type: Exact
+            value: /healthz
+      backendRefs:
+        - group: ""
+          kind: Service
+          name: order-api-stable
+          port: 8080
+          weight: 90
+        - group: ""
+          kind: Service
+          name: order-api-canary
+          port: 8080
+          weight: 10

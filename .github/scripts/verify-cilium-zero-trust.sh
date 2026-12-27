@@ -75,11 +75,39 @@ kubectl -n kube-system rollout status deploy/coredns --timeout=180s
 echo "3/8 Verifying Kubernetes 1.32 CEL ValidatingAdmissionPolicy & PSA restricted controls..."
 bash "$root/.github/scripts/verify-kubernetes-admission.sh"
 
-echo "4/8 Applying Cilium Zero-Trust, Falco rules & least-privilege quarantine-controller RBAC..."
+echo "4/8 Applying Cilium Zero-Trust, Gateway API v1 Canary, Falco rules & least-privilege RBAC..."
+kubectl apply -f https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.2.1/standard-install.yaml >/dev/null
+kubectl wait --for=condition=Established \
+  crd/gatewayclasses.gateway.networking.k8s.io \
+  crd/gateways.gateway.networking.k8s.io \
+  crd/httproutes.gateway.networking.k8s.io \
+  --timeout=60s >/dev/null
+
 kubectl apply -f "$root/deploy/kubernetes/network/"
+kubectl apply -f "$root/deploy/kubernetes/gateway/"
 audit_report="$(kubectl get svc,networkpolicy,ciliumnetworkpolicy -n aegis -o json \
   | go run "$root/cmd/netpolicy-guard" -namespace aegis)"
 echo "Verified live cluster netpolicy-guard report: ${audit_report}"
+
+canary_audit_report="$(kubectl get gateway,httproute -n aegis -o json \
+  | go run "$root/cmd/canary-guard" -mode=audit -namespace=aegis)"
+echo "Verified live cluster Gateway API canary-guard report: ${canary_audit_report}"
+
+python3 - "$root/deploy/observability/prometheus-amp-slo-rules.yaml" <<'PY'
+import pathlib, re, sys
+text = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
+alerts = set(re.findall(r"^\s*-\s*alert:\s*([A-Za-z0-9_]+)\s*$", text, re.M))
+required = {
+    "AegisOrderAPISLOFastBurn14x4",
+    "AegisOrderAPISLOSlowBurn6x0",
+    "AegisSecurityAgentHeartbeatMissing",
+    "AegisCanaryRuntimeQuarantineStopCondition",
+}
+missing = required - alerts
+if missing or "absent_over_time(aegis_quarantine_controller_heartbeat_timestamp_seconds[2m])" not in text:
+    raise SystemExit(f"Invalid SLO/Heartbeat PromQL rule group; missing={missing}")
+print(f"Verified Prometheus/AMP SLO & Heartbeat rules: {sorted(alerts)}")
+PY
 
 kubectl apply -f "$root/deploy/kubernetes/quarantine-controller/"
 kubectl apply -f "$root/deploy/kubernetes/falco/falco-custom-rules.yaml"
@@ -558,11 +586,46 @@ if [[ "$post_phase" != "Running" || "$post_uid" != "$pod_a_uid" || "$post_restar
   exit 1
 fi
 
+# Live Gateway API Canary Auto-Rollback (90/10 -> 100/0) on Multi-Window 14.4x SLO Fast Burn:
+live_route_json="$(kubectl -n aegis get httproute order-api-canary -o json)"
+rollback_eval="$(jq -n --argjson route "$live_route_json" '{
+  policy: {target_availability: 0.999, fast_burn_threshold: 14.4, max_heartbeat_age_seconds: 90},
+  telemetry: {
+    window_5m_total: 5000,
+    window_5m_errors: 95,
+    window_1h_total: 60000,
+    window_1h_errors: 1020,
+    heartbeat_present: true,
+    last_heartbeat_unix: 1798400000,
+    evaluated_at_unix: 1798400015
+  },
+  httproute: $route
+}' | go run "$root/cmd/canary-guard" -mode=evaluate)"
+
+rb_verdict="$(jq -r '.decision.verdict' <<<"$rollback_eval")"
+rb_patch="$(jq -c '.rollback_patch' <<<"$rollback_eval")"
+if [[ "$rb_verdict" != "ROLLBACK_TO_STABLE" || -z "$rb_patch" || "$rb_patch" == "null" ]]; then
+  echo "::error::canary-guard failed to emit live HTTPRoute rollback patch: ${rollback_eval}" >&2
+  exit 1
+fi
+
+kubectl -n aegis patch httproute order-api-canary --type=merge --patch "$rb_patch" >/dev/null
+stable_w="$(kubectl -n aegis get httproute order-api-canary -o jsonpath='{.spec.rules[0].backendRefs[0].weight}')"
+canary_w="$(kubectl -n aegis get httproute order-api-canary -o jsonpath='{.spec.rules[0].backendRefs[1].weight}')"
+canary_state="$(kubectl -n aegis get httproute order-api-canary -o go-template='{{index .metadata.annotations "security.aegis.io/canary-state"}}')"
+
+if [[ "$stable_w" != "100" || "$canary_w" != "0" || "$canary_state" != "rolled-back" ]]; then
+  echo "::error::Live Gateway API HTTPRoute auto-rollback failed! stable=${stable_w} canary=${canary_w} state=${canary_state}" >&2
+  exit 1
+fi
+echo "Verified live Gateway API HTTPRoute auto-rollback: 90/10 -> ${stable_w}/${canary_w} (${canary_state})."
+
 if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
   {
-    echo "## Cilium eBPF & L7 Zero-Trust + Go Auto-Quarantine Controller Live Verification"
-    echo "- **Cluster**: Kubernetes \`v1.32.2\` (\`disableDefaultCNI: true\`) + **Cilium \`v${cilium_version}\`** (eBPF + Envoy L7)"
+    echo "## Cilium eBPF & L7 Zero-Trust + Gateway Canary Rollback + Go Auto-Quarantine Verification"
+    echo "- **Cluster**: Kubernetes \`v1.32.2\` (\`disableDefaultCNI: true\`) + **Cilium \`v${cilium_version}\`** + **Gateway API \`v1.2.1\`**"
     echo "- **Native Admission & RBAC**: CEL \`ValidatingAdmissionPolicy\` + PSA \`restricted\` + Least-Privilege RBAC (\`get/patch=yes\`, \`delete=no\`, \`kube-system=no\`, \`secrets=no\`)"
+    echo "- **Gateway API Canary & Auto-Rollback**: \`TLSv1.3\` \`Same\`-namespace \`Gateway\` + \`90/10\` \`HTTPRoute\` audited & auto-rolled back to **\`100/0\`** (\`${canary_state}\`) on \`14.4x\` Multi-Window SLO burn"
     echo "- **L7 HTTP & IMDS Containment**: \`GET /healthz\` (\`200\`) & \`POST /v1/orders\` (\`201\`) allowed; \`DELETE /admin/wipe\` blocked with **\`403 Forbidden\`**; Cloud IMDS \`169.254.169.254/32\` dropped"
     echo "- **Go Auto-Quarantine Controller**: Forged webhook rejected (\`401\`); \`kube-system\` DoS blocked (\`ESCALATE_ONLY\`); signed Critical Falco alert triggered live Pod PATCH & PII-scrubbed WORM record (\`${worm_key}\`)"
     echo "- **No-Kill Quarantine (\`order-api-a\`)**: Drained from \`EndpointSlice\` (traffic served by \`order-api-b\`), direct Pod IP \`${pod_a_ip}\` severed, process kept **\`Running\`** (\`UID=${post_uid}\`, \`restarts=0\`) for volatile forensics"
