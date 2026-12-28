@@ -20,7 +20,7 @@
 ```mermaid
 flowchart TB
     subgraph CI["1. Shift-Left Supply Chain, IaC & GenAI Policy Gates (GitHub Actions OIDC)"]
-        GHA["gosec / govulncheck / Trivy / Cosign SPDX SBOM / bedrock-triage-guard / netpolicy-guard / canary-guard"]
+        GHA["gosec / govulncheck / Trivy / Cosign SPDX SBOM / bedrock-triage-guard / netpolicy-guard / canary-guard / gameday-drill"]
         TFT["terraform test (27 runs / 18 expect_failures) & Live 0-Destroy Split Proof"]
     end
 
@@ -100,6 +100,7 @@ aegis-zero-trust-platform/
 ├── cmd/
 │   ├── bedrock-triage-guard/         # Go: Bedrock トリアージ安全ポリシー & Grounding 検証 CLI
 │   ├── canary-guard/                 # Go: Gateway API TLS/重み監査 & Multi-Window SLO/Heartbeat 自動切戻し CLI
+│   ├── gameday-drill/                # Go: AWS FIS 型 StopCondition 連動 E2E Breach GameDay & MTTR SLA 検証 CLI
 │   ├── netpolicy-guard/              # Go: Cilium L7 シャドウ化・隔離バイパス防止ネットワーク監査 CLI
 │   ├── netprobe/                     # Go: Distroless Pod 内 E2E 通信・HMAC Webhook 署名検証バイナリ
 │   ├── order-api/                    # Go: Order API エントリポイント & 内蔵 Distroless ヘルスチェック
@@ -116,7 +117,7 @@ aegis-zero-trust-platform/
 │       └── prometheus-amp-slo-rules.yaml # Prometheus / AWS AMP 互換 Multi-Window SLO & Heartbeat 欠損アラートルール
 ├── docs/
 │   ├── threat-model.md               # MITRE ATT&CK / ATLAS 多層防御マトリクス
-│   └── adr/                          # Architecture Decision Records (ADR-0001〜0010)
+│   └── adr/                          # Architecture Decision Records (ADR-0001〜0011)
 ├── infra/
 │   ├── modules/
 │   │   ├── worm-audit-vault/         # 一方向暗号化 KMS CMK + S3 Object Lock (WORM: Forensics & Bedrock Logs)
@@ -133,6 +134,7 @@ aegis-zero-trust-platform/
 └── internal/
     ├── bedrockguard/                 # Go: PII 事前トークナイズ / cachePoint / guardContent / RAG & Grounding 検証
     ├── canary/                       # Go: Gateway API 監査 & Multi-Window Burn-Rate / Heartbeat Rollback エンジン
+    ├── gameday/                      # Go: FIS StopCondition 回路遮断 & 定量 MTTR / RPO=0 WORM / No-Kill 検証
     ├── netpolicy/                    # Go: 加算 Allow 隔離バイパス・L4/L7 シャドウ化・IMDS Deny 静的監査
     ├── orderapi/                     # Go: セキュア Order API (slog 機密マスク監査ログ / OpenMetrics / SSRF 防御)
     ├── policy/                       # Go: リプレイ耐性 HMAC 検証 & Critical Namespace 誤隔離防止ガード
@@ -144,6 +146,7 @@ aegis-zero-trust-platform/
 
 - **Zenn 解説記事**: [【Terraform】AWS課金0円でマルチアカウントWORM監査隔離とDestroy 0のState分割をCIで自動証明する](https://zenn.dev/jun1222/articles/terraform-worm-audit-zero-destroy-ci)
 - [Threat Model (MITRE ATT&CK / ATLAS Coverage Matrix)](docs/threat-model.md)
+- [ADR-0011: AWS FIS-Style `StopCondition` Assumed-Breach GameDay Orchestrator and Quantitative MTTR / RPO=0 SLAs](docs/adr/0011-fis-stop-condition-breach-gameday-and-mttr-sla.md)
 - [ADR-0010: Kubernetes Gateway API v1 Canary Delivery, Multi-Window Burn-Rate Rollbacks, and `TreatMissingData: breaching` Heartbeats](docs/adr/0010-gateway-api-canary-burn-rate-rollback-and-heartbeat-breach.md)
 - [ADR-0009: Pure-Go Falco Auto-Quarantine Controller, Least-Privilege No-Delete RBAC, and Fail-Safe WORM Forensics](docs/adr/0009-go-quarantine-controller-least-privilege-rbac-and-worm-forensics.md)
 - [ADR-0008: Cilium eBPF/L7 zero-trust network policies, explicit IMDS egress deny, and no-kill label quarantine](docs/adr/0008-cilium-ebpf-l7-zero-trust-and-no-kill-quarantine.md)

@@ -196,6 +196,29 @@ jobs:
             exit 1
           fi
 
+      - name: Verify gameday-drill CLI FIS StopCondition abort & E2E MTTR SLA controls
+        run: |
+          go build -o "${RUNNER_TEMP}/gameday-drill" ./cmd/gameday-drill
+
+          DRILL_JSON="$("${RUNNER_TEMP}/gameday-drill" -mode=default)"
+          if [[ "$(echo "$DRILL_JSON" | jq -r '.verdict')" != "PASSED_ALL_SLAS" ]] || \
+             [[ "$(echo "$DRILL_JSON" | jq -r '.metrics.container_restart_delta')" != "0" ]] || \
+             [[ "$(echo "$DRILL_JSON" | jq -r '.metrics.canary_weight_after')" != "0" ]]; then
+            echo "::error::gameday-drill default E2E drill failed quantitative SLA assertions!"
+            echo "$DRILL_JSON"
+            exit 1
+          fi
+
+          if "${RUNNER_TEMP}/gameday-drill" -mode=default -target-namespace=kube-system >/dev/null 2>&1; then
+            echo "::error::gameday-drill unexpectedly injected chaos fault into protected namespace kube-system!"
+            exit 1
+          fi
+
+          if "${RUNNER_TEMP}/gameday-drill" -mode=default -simulate-delay-ms=2500 -max-containment-ms=1000 >/dev/null 2>&1; then
+            echo "::error::gameday-drill unexpectedly passed when containment latency breached MTTR SLA!"
+            exit 1
+          fi
+
   container-supply-chain-security:
     name: Container CKS Smoke, Trivy CVE, SPDX SBOM & Cosign Attestation
     runs-on: ubuntu-latest
@@ -457,10 +480,11 @@ jobs:
               '| Layer / Gate | Result | Verification Detail |',
               '|---|---|---|',
               '| `gofmt -s` & `go vet` | ✅ Passed | Idiomatic Go AST & static analysis clean |',
-              '| `go test -race -cover` | ✅ Passed | Coverage: **`' + cov + '`** (`policy` + `orderapi` + `supplychain` + `bedrockguard` + `netpolicy` + `quarantine` + `canary` race & guardrails) |',
+              '| `go test -race -cover` | ✅ Passed | Coverage: **`' + cov + '`** (`policy` + `orderapi` + `supplychain` + `bedrockguard` + `netpolicy` + `quarantine` + `canary` + `gameday` race & guardrails) |',
               '| `gosec` & `govulncheck` | ✅ Passed | 0 SAST findings / 0 known Go CVEs (pure Go 1.26 stdlib) |',
               '| Bedrock AIP-C01 Triage Guard | ✅ Passed | Pre-FM PII redaction, `cachePoint` prefix guard, `guardContent`, OpenSearch/`pgvector` RAG & `RETURN_CONTROL` |',
               '| Gateway Canary & Heartbeat Guard | ✅ Passed | Gateway API TLSv1.3 (`Same` NS), `90/10` canary cap, Multi-Window `14.4x`/`6x` SLO & `TreatMissingData: breaching` `100/0` auto-rollback |',
+              '| FIS GameDay & MTTR SLA Drill | ✅ Passed | Pre-flight/mid-drill FIS `StopCondition` abort (`kube-system` / SLO burn / missing heartbeat) & E2E No-Kill + RPO=0 WORM + `100/0` MTTR SLA |',
               '| Container CKS Runtime Smoke | ✅ Passed | Distroless `65532:65532`, no `/bin/sh`, `--read-only --cap-drop=ALL --security-opt=no-new-privileges` |',
               '| Container CVE, SPDX SBOM & Cosign | ✅ Passed | `trivy image` 0 HIGH/CRITICAL + `cosign sign/attest` `@sha256` + Go `supplychain-guard` (3 negatives) |',
               '| K8s CEL, Cilium L7 & Go Quarantine | ✅ Passed | K8s 1.32 CEL + RBAC (`delete=no`), Cilium L7 (`403`), IMDS deny & live Falco Webhook → Go Controller No-Kill (`restarts=0` + WORM) |',
