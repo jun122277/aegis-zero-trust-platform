@@ -17,13 +17,14 @@ type alertMetricKey struct {
 // Metrics collects thread-safe OpenMetrics counters and DOP liveness heartbeats
 // for the Auto-Quarantine Controller (compatible with OSS Prometheus and AWS AMP).
 type Metrics struct {
-	nowFunc           func() time.Time
-	draining          atomic.Int64
-	lastHeartbeatUnix atomic.Int64
-	mu                sync.Mutex
-	alertsTotal       map[alertMetricKey]int64
-	rejectionsTotal   map[string]int64
-	wormRecordsTotal  map[string]int64
+	nowFunc                func() time.Time
+	draining               atomic.Int64
+	lastHeartbeatUnix      atomic.Int64
+	mu                     sync.Mutex
+	alertsTotal            map[alertMetricKey]int64
+	rejectionsTotal        map[string]int64
+	wormRecordsTotal       map[string]int64
+	burstSuppressionsTotal map[string]int64
 }
 
 // NewMetrics constructs an initialized quarantine controller Metrics registry.
@@ -32,10 +33,11 @@ func NewMetrics(nowFunc func() time.Time) *Metrics {
 		nowFunc = time.Now
 	}
 	m := &Metrics{
-		nowFunc:          nowFunc,
-		alertsTotal:      make(map[alertMetricKey]int64),
-		rejectionsTotal:  make(map[string]int64),
-		wormRecordsTotal: make(map[string]int64),
+		nowFunc:                nowFunc,
+		alertsTotal:            make(map[alertMetricKey]int64),
+		rejectionsTotal:        make(map[string]int64),
+		wormRecordsTotal:       make(map[string]int64),
+		burstSuppressionsTotal: make(map[string]int64),
 	}
 	m.Beat()
 	return m
@@ -74,10 +76,17 @@ func (m *Metrics) IncWebhookRejection(reason string) {
 	m.mu.Unlock()
 }
 
-// IncWormRecord increments the forensic WORM archival counter by outcome status ("stored" or "failed").
+// IncWormRecord increments the forensic WORM archival counter by outcome status ("stored", "spooled_dlq", or "failed").
 func (m *Metrics) IncWormRecord(status string) {
 	m.mu.Lock()
 	m.wormRecordsTotal[status]++
+	m.mu.Unlock()
+}
+
+// IncBurstSuppression increments the alert-storm deduplication/backpressure counter by mode.
+func (m *Metrics) IncBurstSuppression(mode string) {
+	m.mu.Lock()
+	m.burstSuppressionsTotal[mode]++
 	m.mu.Unlock()
 }
 
@@ -141,6 +150,18 @@ func (m *Metrics) Render() []byte {
 	buf.WriteString("# TYPE aegis_quarantine_controller_worm_records_total counter\n")
 	for _, s := range statuses {
 		fmt.Fprintf(&buf, "aegis_quarantine_controller_worm_records_total{status=%q} %d\n", s, m.wormRecordsTotal[s])
+	}
+
+	modes := make([]string, 0, len(m.burstSuppressionsTotal))
+	for mode := range m.burstSuppressionsTotal {
+		modes = append(modes, mode)
+	}
+	sort.Strings(modes)
+
+	buf.WriteString("# HELP aegis_quarantine_controller_burst_suppressions_total Total Falco burst alerts coalesced in-flight, served from isolation cooldown cache, or shed by backpressure.\n")
+	buf.WriteString("# TYPE aegis_quarantine_controller_burst_suppressions_total counter\n")
+	for _, mode := range modes {
+		fmt.Fprintf(&buf, "aegis_quarantine_controller_burst_suppressions_total{mode=%q} %d\n", mode, m.burstSuppressionsTotal[mode])
 	}
 	m.mu.Unlock()
 
