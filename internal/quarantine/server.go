@@ -25,6 +25,7 @@ const (
 	HeaderWebhookTimestamp = "X-Aegis-Timestamp"
 	HeaderWebhookSignature = "X-Aegis-Signature"
 	AnnotationWormKey      = "security.aegis.io/forensic-worm-key"
+	SpoolDLQKeyPrefix      = "dlq-spool://"
 	MetricsContentType     = "text/plain; version=0.0.4; charset=utf-8"
 )
 
@@ -67,18 +68,20 @@ type ControllerConfig struct {
 	WorkloadRoleARN          string
 	PodClient                PodClient
 	ForensicSink             ForensicSink
+	BurstConfig              BurstGuardConfig
 	Logger                   *slog.Logger
 	Metrics                  *Metrics
 	NowFunc                  func() time.Time
 }
 
 // Controller verifies signed Falco runtime alerts, enforces blast-radius guardrails,
-// archives PII-scrubbed WORM forensics, and patches no-kill Pod quarantine labels.
+// coalesces alert storms, archives PII-scrubbed WORM forensics, and patches no-kill Pod quarantine labels.
 type Controller struct {
 	hmacKey         []byte
 	guard           *policy.Guard
 	podClient       PodClient
 	forensicSink    ForensicSink
+	burst           *BurstGuard
 	workloadRoleARN string
 	logger          *slog.Logger
 	metrics         *Metrics
@@ -112,11 +115,17 @@ func NewController(cfg ControllerConfig) (*Controller, error) {
 		metrics = NewMetrics(nowFn)
 	}
 
+	burstCfg := cfg.BurstConfig
+	if burstCfg.NowFunc == nil {
+		burstCfg.NowFunc = nowFn
+	}
+
 	return &Controller{
 		hmacKey:         append([]byte(nil), cfg.HMACKey...),
 		guard:           policy.NewGuard(cfg.ExtraProtectedNamespaces, nowFn),
 		podClient:       cfg.PodClient,
 		forensicSink:    cfg.ForensicSink,
+		burst:           NewBurstGuard(burstCfg),
 		workloadRoleARN: strings.TrimSpace(cfg.WorkloadRoleARN),
 		logger:          logger,
 		metrics:         metrics,
@@ -220,27 +229,86 @@ func (c *Controller) handleFalcoAlert(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	prelimDecision, err := c.guard.Evaluate(alertEvent)
+	if err != nil {
+		c.metrics.IncWebhookRejection("missing_target")
+		writeJSON(w, http.StatusBadRequest, controllerErrorResponse{Error: err.Error()})
+		return
+	}
+
+	// Non-mutating decisions (OBSERVE_ONLY and protected-namespace ESCALATE_ONLY) bypass kube-apiserver.
+	if prelimDecision.Action != policy.ActionQuarantine {
+		res := c.executeRemediation(r.Context(), alertEvent, rawOutput, incidentID)
+		if res.StatusCode != http.StatusOK {
+			writeJSON(w, res.StatusCode, controllerErrorResponse{Error: res.ErrMessage})
+			return
+		}
+		writeJSON(w, http.StatusOK, res.Response)
+		return
+	}
+
+	targetKey := alertEvent.Namespace + "/" + alertEvent.PodName
+	res, disp, execErr := c.burst.Execute(r.Context(), targetKey, func() burstCallResult {
+		return c.executeRemediation(r.Context(), alertEvent, rawOutput, incidentID)
+	})
+	if errors.Is(execErr, ErrBurstBackpressureShed) {
+		c.metrics.IncBurstSuppression(string(BurstBackpressureShed))
+		w.Header().Set("Retry-After", "1")
+		writeJSON(w, http.StatusTooManyRequests, controllerErrorResponse{Error: res.ErrMessage})
+		return
+	}
+	if execErr != nil {
+		writeJSON(w, http.StatusServiceUnavailable, controllerErrorResponse{Error: "request canceled while awaiting in-flight pod isolation"})
+		return
+	}
+
+	switch disp {
+	case BurstCooldownHit, BurstCoalescedInFlight:
+		c.metrics.IncBurstSuppression(string(disp))
+		if res.StatusCode != http.StatusOK {
+			writeJSON(w, res.StatusCode, controllerErrorResponse{Error: res.ErrMessage})
+			return
+		}
+		c.metrics.IncAlertDecision(string(policy.ActionSkipAlreadyIsolated), prelimDecision.MitreTechnique)
+		writeJSON(w, http.StatusOK, QuarantineResponse{
+			IncidentID:     incidentID,
+			Action:         policy.ActionSkipAlreadyIsolated,
+			Reason:         "pod isolation already completed or coalesced during alert burst",
+			Namespace:      alertEvent.Namespace,
+			PodName:        alertEvent.PodName,
+			PodUID:         res.Response.PodUID,
+			MitreTechnique: prelimDecision.MitreTechnique,
+			WormObjectKey:  res.Response.WormObjectKey,
+		})
+		return
+	default:
+		if res.StatusCode != http.StatusOK {
+			writeJSON(w, res.StatusCode, controllerErrorResponse{Error: res.ErrMessage})
+			return
+		}
+		writeJSON(w, http.StatusOK, res.Response)
+	}
+}
+
+func (c *Controller) executeRemediation(ctx context.Context, alertEvent policy.AlertEvent, rawOutput string, incidentID string) burstCallResult {
 	snap := PodSnapshot{
 		Namespace: alertEvent.Namespace,
 		Name:      alertEvent.PodName,
 	}
 
 	// Only query kube-apiserver when the namespace is NOT protected by blast-radius guardrails.
-	// Protected namespaces (e.g., kube-system) never trigger K8s API access from this controller.
 	if !c.guard.IsProtectedNamespace(alertEvent.Namespace) {
-		livePod, getErr := c.podClient.GetPod(r.Context(), alertEvent.Namespace, alertEvent.PodName)
+		livePod, getErr := c.podClient.GetPod(ctx, alertEvent.Namespace, alertEvent.PodName)
 		if getErr != nil {
 			if errors.Is(getErr, ErrPodNotFound) {
-				writeJSON(w, http.StatusNotFound, controllerErrorResponse{Error: "target Pod not found"})
-				return
+				return burstCallResult{StatusCode: http.StatusNotFound, ErrMessage: "target Pod not found"}
 			}
 			c.logger.Error("failed to inspect target Pod before quarantine",
 				slog.String("namespace", alertEvent.Namespace),
 				slog.String("pod", alertEvent.PodName),
 				slog.String("error", getErr.Error()),
 			)
-			writeJSON(w, http.StatusBadGateway, controllerErrorResponse{Error: "failed to inspect target Pod via Kubernetes API"})
-			return
+			return burstCallResult{StatusCode: http.StatusBadGateway, ErrMessage: "failed to inspect target Pod via Kubernetes API"}
 		}
 		snap = livePod
 		alertEvent.PodLabels = livePod.Labels
@@ -249,8 +317,7 @@ func (c *Controller) handleFalcoAlert(w http.ResponseWriter, r *http.Request) {
 	decision, err := c.guard.Evaluate(alertEvent)
 	if err != nil {
 		c.metrics.IncWebhookRejection("missing_target")
-		writeJSON(w, http.StatusBadRequest, controllerErrorResponse{Error: err.Error()})
-		return
+		return burstCallResult{StatusCode: http.StatusBadRequest, ErrMessage: err.Error()}
 	}
 
 	var wormKey string
@@ -270,24 +337,26 @@ func (c *Controller) handleFalcoAlert(w http.ResponseWriter, r *http.Request) {
 		)
 		if buildErr != nil {
 			c.metrics.IncWormRecord("failed")
-			writeJSON(w, http.StatusInternalServerError, controllerErrorResponse{Error: "failed to construct forensic WORM bundle"})
-			return
+			return burstCallResult{StatusCode: http.StatusInternalServerError, ErrMessage: "failed to construct forensic WORM bundle"}
 		}
 		redactedCategories = len(rec.Redactions)
 		stsRevokeGenerated = rec.STSRevokePolicy != nil
 
-		storedKey, storeErr := c.forensicSink.Preserve(r.Context(), rec)
+		storedKey, storeErr := c.forensicSink.Preserve(ctx, rec)
 		if storeErr != nil {
 			c.metrics.IncWormRecord("failed")
 			c.logger.Error("failed to archive forensic WORM record; aborting mutation to preserve fail-safe audit trail",
 				slog.String("incident_id", incidentID),
 				slog.String("error", storeErr.Error()),
 			)
-			writeJSON(w, http.StatusBadGateway, controllerErrorResponse{Error: "failed to archive immutable WORM forensic record"})
-			return
+			return burstCallResult{StatusCode: http.StatusBadGateway, ErrMessage: "failed to archive immutable WORM forensic record"}
 		}
 		wormKey = storedKey
-		c.metrics.IncWormRecord("stored")
+		if strings.HasPrefix(storedKey, SpoolDLQKeyPrefix) {
+			c.metrics.IncWormRecord("spooled_dlq")
+		} else {
+			c.metrics.IncWormRecord("stored")
+		}
 	}
 
 	if decision.Action == policy.ActionQuarantine {
@@ -300,7 +369,7 @@ func (c *Controller) handleFalcoAlert(w http.ResponseWriter, r *http.Request) {
 		}
 
 		patchedSnap, patchErr := c.podClient.PatchPodQuarantine(
-			r.Context(),
+			ctx,
 			alertEvent.Namespace,
 			alertEvent.PodName,
 			decision.PatchLabels,
@@ -312,8 +381,7 @@ func (c *Controller) handleFalcoAlert(w http.ResponseWriter, r *http.Request) {
 				slog.String("pod", alertEvent.PodName),
 				slog.String("error", patchErr.Error()),
 			)
-			writeJSON(w, http.StatusBadGateway, controllerErrorResponse{Error: "failed to patch Pod quarantine labels"})
-			return
+			return burstCallResult{StatusCode: http.StatusBadGateway, ErrMessage: "failed to patch Pod quarantine labels"}
 		}
 		snap = patchedSnap
 	}
@@ -328,19 +396,22 @@ func (c *Controller) handleFalcoAlert(w http.ResponseWriter, r *http.Request) {
 		slog.String("worm_object_key", wormKey),
 	)
 
-	writeJSON(w, http.StatusOK, QuarantineResponse{
-		IncidentID:         incidentID,
-		Action:             decision.Action,
-		Reason:             decision.Reason,
-		Namespace:          alertEvent.Namespace,
-		PodName:            alertEvent.PodName,
-		PodUID:             snap.UID,
-		MitreTechnique:     decision.MitreTechnique,
-		PatchedLabels:      decision.PatchLabels,
-		WormObjectKey:      wormKey,
-		RedactedCategories: redactedCategories,
-		STSRevokeGenerated: stsRevokeGenerated,
-	})
+	return burstCallResult{
+		StatusCode: http.StatusOK,
+		Response: QuarantineResponse{
+			IncidentID:         incidentID,
+			Action:             decision.Action,
+			Reason:             decision.Reason,
+			Namespace:          alertEvent.Namespace,
+			PodName:            alertEvent.PodName,
+			PodUID:             snap.UID,
+			MitreTechnique:     decision.MitreTechnique,
+			PatchedLabels:      decision.PatchLabels,
+			WormObjectKey:      wormKey,
+			RedactedCategories: redactedCategories,
+			STSRevokeGenerated: stsRevokeGenerated,
+		},
+	}
 }
 
 func parseFalcoWebhook(raw []byte, defaultTime time.Time) (policy.AlertEvent, string, string, error) {

@@ -219,6 +219,29 @@ jobs:
             exit 1
           fi
 
+      - name: Verify worm-spool-replayer CLI SHA-256 forensic integrity & tamper-rejection controls
+        run: |
+          go build -o "${RUNNER_TEMP}/worm-spool-replayer" ./cmd/worm-spool-replayer
+          SPOOL_SRC="$(mktemp -d)"
+          SPOOL_DST="$(mktemp -d)"
+
+          "${RUNNER_TEMP}/worm-spool-replayer" -mode=seed-sample -spool-dir="$SPOOL_SRC" >/dev/null
+          REPLAY_JSON="$("${RUNNER_TEMP}/worm-spool-replayer" -mode=replay -spool-dir="$SPOOL_SRC" -target-spool-dir="$SPOOL_DST" -remove-replayed)"
+          if [[ "$(echo "$REPLAY_JSON" | jq -r '.verified_records')" != "1" ]] || \
+             [[ "$(echo "$REPLAY_JSON" | jq -r '.replayed_records')" != "1" ]]; then
+            echo "::error::worm-spool-replayer failed to verify and replay sealed forensic record!"
+            echo "$REPLAY_JSON"
+            exit 1
+          fi
+
+          "${RUNNER_TEMP}/worm-spool-replayer" -mode=seed-sample -spool-dir="$SPOOL_SRC" >/dev/null
+          sed -i 's/EMP_ID/TAMPERED/g; s/EMPLOYEE_ID-1/TAMPERED-ID/g' "$SPOOL_SRC"/*.json
+          if "${RUNNER_TEMP}/worm-spool-replayer" -mode=audit -spool-dir="$SPOOL_SRC" >/dev/null 2>&1; then
+            echo "::error::worm-spool-replayer unexpectedly accepted tampered forensic spool artifact!"
+            exit 1
+          fi
+          rm -rf "$SPOOL_SRC" "$SPOOL_DST"
+
   container-supply-chain-security:
     name: Container CKS Smoke, Trivy CVE, SPDX SBOM & Cosign Attestation
     runs-on: ubuntu-latest
@@ -485,6 +508,7 @@ jobs:
               '| Bedrock AIP-C01 Triage Guard | ✅ Passed | Pre-FM PII redaction, `cachePoint` prefix guard, `guardContent`, OpenSearch/`pgvector` RAG & `RETURN_CONTROL` |',
               '| Gateway Canary & Heartbeat Guard | ✅ Passed | Gateway API TLSv1.3 (`Same` NS), `90/10` canary cap, Multi-Window `14.4x`/`6x` SLO & `TreatMissingData: breaching` `100/0` auto-rollback |',
               '| FIS GameDay & MTTR SLA Drill | ✅ Passed | Pre-flight/mid-drill FIS `StopCondition` abort (`kube-system` / SLO burn / missing heartbeat) & E2E No-Kill + RPO=0 WORM + `100/0` MTTR SLA |',
+              '| Alert-Storm & WORM Outbox Replay | ✅ Passed | Per-Pod Singleflight burst coalescing (`40→1` K8s API call), `429` backpressure & `worm-spool-replayer` SHA-256 tamper rejection |',
               '| Container CKS Runtime Smoke | ✅ Passed | Distroless `65532:65532`, no `/bin/sh`, `--read-only --cap-drop=ALL --security-opt=no-new-privileges` |',
               '| Container CVE, SPDX SBOM & Cosign | ✅ Passed | `trivy image` 0 HIGH/CRITICAL + `cosign sign/attest` `@sha256` + Go `supplychain-guard` (3 negatives) |',
               '| K8s CEL, Cilium L7 & Go Quarantine | ✅ Passed | K8s 1.32 CEL + RBAC (`delete=no`), Cilium L7 (`403`), IMDS deny & live Falco Webhook → Go Controller No-Kill (`restarts=0` + WORM) |',

@@ -32,6 +32,8 @@ func main() {
 	forensicSpoolDir := flag.String("forensic-spool-dir", "/var/spool/aegis-forensics", "Write-once local forensic spool directory")
 	workloadRoleARN := flag.String("workload-role-arn", strings.TrimSpace(os.Getenv("AEGIS_WORKLOAD_ROLE_ARN")), "Optional AWS IAM Role ARN for aws:TokenIssueTime STS revocation policy generation")
 	extraProtected := flag.String("extra-protected-ns", strings.TrimSpace(os.Getenv("AEGIS_EXTRA_PROTECTED_NAMESPACES")), "Comma-separated extra namespaces protected from auto-quarantine")
+	maxInFlight := flag.Int("max-inflight-mutations", quarantine.DefaultMaxInFlightMutations, "Maximum concurrent kube-apiserver + WORM mutations before HTTP 429 shedding")
+	isolationCooldown := flag.Duration("isolation-cooldown", quarantine.DefaultIsolationCooldown, "Post-isolation per-Pod cache TTL suppressing duplicate kube-apiserver GETs")
 	flag.Parse()
 
 	if *healthcheck {
@@ -79,7 +81,11 @@ func main() {
 		WorkloadRoleARN:          *workloadRoleARN,
 		PodClient:                kubeClient,
 		ForensicSink:             sink,
-		Logger:                   logger,
+		BurstConfig: quarantine.BurstGuardConfig{
+			MaxInFlight:       *maxInFlight,
+			IsolationCooldown: *isolationCooldown,
+		},
+		Logger: logger,
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "quarantine-controller configuration error: %v\n", err)
