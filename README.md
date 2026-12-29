@@ -20,7 +20,7 @@
 ```mermaid
 flowchart TB
     subgraph CI["1. Shift-Left Supply Chain, IaC & GenAI Policy Gates (GitHub Actions OIDC)"]
-        GHA["gosec / govulncheck / Trivy / Cosign SPDX SBOM / bedrock-triage-guard / netpolicy-guard / canary-guard / gameday-drill"]
+        GHA["gosec / govulncheck / Trivy / Cosign SPDX SBOM / bedrock-triage-guard / netpolicy-guard / canary-guard / gameday-drill / worm-spool-replayer"]
         TFT["terraform test (27 runs / 18 expect_failures) & Live 0-Destroy Split Proof"]
     end
 
@@ -104,8 +104,9 @@ aegis-zero-trust-platform/
 │   ├── netpolicy-guard/              # Go: Cilium L7 シャドウ化・隔離バイパス防止ネットワーク監査 CLI
 │   ├── netprobe/                     # Go: Distroless Pod 内 E2E 通信・HMAC Webhook 署名検証バイナリ
 │   ├── order-api/                    # Go: Order API エントリポイント & 内蔵 Distroless ヘルスチェック
-│   ├── quarantine-controller/        # Go: Falco Webhook 署名検証・Projected SA 無殺傷 Patch・WORM 保全サーバ
-│   └── supplychain-guard/            # Go: @sha256 ダイジェスト固定 & SPDX SBOM 攻撃面ポリシー検証 CLI
+│   ├── quarantine-controller/        # Go: Falco Webhook 署名検証・Singleflight バースト制御・無殺傷 Patch サーバ
+│   ├── supplychain-guard/            # Go: @sha256 ダイジェスト固定 & SPDX SBOM 攻撃面ポリシー検証 CLI
+│   └── worm-spool-replayer/          # Go: ローカル WORM Outbox の SHA-256 改ざん検査 & S3 Object Lock 再送 CLI
 ├── deploy/
 │   ├── kubernetes/
 │   │   ├── admission/                # Kubernetes ValidatingAdmissionPolicy (CEL) + PSA restricted & 検証 fixtures
@@ -117,7 +118,7 @@ aegis-zero-trust-platform/
 │       └── prometheus-amp-slo-rules.yaml # Prometheus / AWS AMP 互換 Multi-Window SLO & Heartbeat 欠損アラートルール
 ├── docs/
 │   ├── threat-model.md               # MITRE ATT&CK / ATLAS 多層防御マトリクス
-│   └── adr/                          # Architecture Decision Records (ADR-0001〜0011)
+│   └── adr/                          # Architecture Decision Records (ADR-0001〜0012)
 ├── infra/
 │   ├── modules/
 │   │   ├── worm-audit-vault/         # 一方向暗号化 KMS CMK + S3 Object Lock (WORM: Forensics & Bedrock Logs)
@@ -146,6 +147,7 @@ aegis-zero-trust-platform/
 
 - **Zenn 解説記事**: [【Terraform】AWS課金0円でマルチアカウントWORM監査隔離とDestroy 0のState分割をCIで自動証明する](https://zenn.dev/jun1222/articles/terraform-worm-audit-zero-destroy-ci)
 - [Threat Model (MITRE ATT&CK / ATLAS Coverage Matrix)](docs/threat-model.md)
+- [ADR-0012: Falco Alert-Storm Singleflight Coalescing, Backpressure Shedding, and Tiered WORM Outbox Replay](docs/adr/0012-alert-storm-coalescing-and-tiered-worm-outbox-replay.md)
 - [ADR-0011: AWS FIS-Style `StopCondition` Assumed-Breach GameDay Orchestrator and Quantitative MTTR / RPO=0 SLAs](docs/adr/0011-fis-stop-condition-breach-gameday-and-mttr-sla.md)
 - [ADR-0010: Kubernetes Gateway API v1 Canary Delivery, Multi-Window Burn-Rate Rollbacks, and `TreatMissingData: breaching` Heartbeats](docs/adr/0010-gateway-api-canary-burn-rate-rollback-and-heartbeat-breach.md)
 - [ADR-0009: Pure-Go Falco Auto-Quarantine Controller, Least-Privilege No-Delete RBAC, and Fail-Safe WORM Forensics](docs/adr/0009-go-quarantine-controller-least-privilege-rbac-and-worm-forensics.md)
