@@ -242,6 +242,37 @@ jobs:
           fi
           rm -rf "$SPOOL_SRC" "$SPOOL_DST"
 
+      - name: Verify slsa-provenance-guard CLI DSSEv1 signature, digest-swap & rogue-builder controls
+        run: |
+          go build -o "${RUNNER_TEMP}/slsa-provenance-guard" ./cmd/slsa-provenance-guard
+          KEY_DIR="$(mktemp -d)"
+          IMG_A="ghcr.io/jun122277/aegis/order-api@sha256:1111111111111111111111111111111111111111111111111111111111111111"
+          IMG_B="ghcr.io/jun122277/aegis/order-api@sha256:2222222222222222222222222222222222222222222222222222222222222222"
+          COMMIT_SHA="977626ee64aa2ab0ffe003100d34b1cf7d0b5907"
+
+          KEYS_JSON="$("${RUNNER_TEMP}/slsa-provenance-guard" -mode=keygen)"
+          echo "$KEYS_JSON" | jq -r '.private_key_pem' > "$KEY_DIR/priv.pem"
+          echo "$KEYS_JSON" | jq -r '.public_key_pem' > "$KEY_DIR/pub.pem"
+
+          ATTEST_ENV="$("${RUNNER_TEMP}/slsa-provenance-guard" -mode=attest -key-dir="$KEY_DIR" -image="$IMG_A" -git-commit="$COMMIT_SHA")"
+          VERIFY_OUT="$(echo "$ATTEST_ENV" | "${RUNNER_TEMP}/slsa-provenance-guard" -mode=verify -key-dir="$KEY_DIR" -image="$IMG_A" -allowed-registries=ghcr.io)"
+          if [[ "$(echo "$VERIFY_OUT" | jq -r '.resolved_git_commit')" != "$COMMIT_SHA" ]]; then
+            echo "::error::slsa-provenance-guard failed valid DSSEv1 SLSA v1.0 verification!"
+            exit 1
+          fi
+
+          if echo "$ATTEST_ENV" | "${RUNNER_TEMP}/slsa-provenance-guard" -mode=verify -key-dir="$KEY_DIR" -image="$IMG_B" >/dev/null 2>&1; then
+            echo "::error::slsa-provenance-guard unexpectedly accepted digest-swapped provenance!"
+            exit 1
+          fi
+
+          ROGUE_ENV="$("${RUNNER_TEMP}/slsa-provenance-guard" -mode=attest -key-dir="$KEY_DIR" -image="$IMG_A" -git-commit="$COMMIT_SHA" -builder-id="https://docker-desktop.local/laptop")"
+          if echo "$ROGUE_ENV" | "${RUNNER_TEMP}/slsa-provenance-guard" -mode=verify -key-dir="$KEY_DIR" -image="$IMG_A" >/dev/null 2>&1; then
+            echo "::error::slsa-provenance-guard unexpectedly accepted untrusted local laptop builder!"
+            exit 1
+          fi
+          rm -rf "$KEY_DIR"
+
   container-supply-chain-security:
     name: Container CKS Smoke, Trivy CVE, SPDX SBOM & Cosign Attestation
     runs-on: ubuntu-latest
@@ -503,8 +534,9 @@ jobs:
               '| Layer / Gate | Result | Verification Detail |',
               '|---|---|---|',
               '| `gofmt -s` & `go vet` | ✅ Passed | Idiomatic Go AST & static analysis clean |',
-              '| `go test -race -cover` | ✅ Passed | Coverage: **`' + cov + '`** (`policy` + `orderapi` + `supplychain` + `bedrockguard` + `netpolicy` + `quarantine` + `canary` + `gameday` race & guardrails) |',
+              '| `go test -race -cover` | ✅ Passed | Coverage: **`' + cov + '`** (`policy` + `orderapi` + `supplychain` + `slsa` + `bedrockguard` + `netpolicy` + `quarantine` + `canary` + `gameday` race & guardrails) |',
               '| `gosec` & `govulncheck` | ✅ Passed | 0 SAST findings / 0 known Go CVEs (pure Go 1.26 stdlib) |',
+              '| SLSA v1.0 DSSE Provenance Guard | ✅ Passed | `DSSEv1` PAE ECDSA/Ed25519 verification, OCI `@sha256` digest-swap rejection & hermetic CI builder/ref enforcement |',
               '| Bedrock AIP-C01 Triage Guard | ✅ Passed | Pre-FM PII redaction, `cachePoint` prefix guard, `guardContent`, OpenSearch/`pgvector` RAG & `RETURN_CONTROL` |',
               '| Gateway Canary & Heartbeat Guard | ✅ Passed | Gateway API TLSv1.3 (`Same` NS), `90/10` canary cap, Multi-Window `14.4x`/`6x` SLO & `TreatMissingData: breaching` `100/0` auto-rollback |',
               '| FIS GameDay & MTTR SLA Drill | ✅ Passed | Pre-flight/mid-drill FIS `StopCondition` abort (`kube-system` / SLO burn / missing heartbeat) & E2E No-Kill + RPO=0 WORM + `100/0` MTTR SLA |',
