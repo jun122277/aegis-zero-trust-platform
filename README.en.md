@@ -20,7 +20,7 @@
 ```mermaid
 flowchart TB
     subgraph CI["1. Shift-Left Supply Chain, IaC & GenAI Policy Gates (GitHub Actions OIDC)"]
-        GHA["gosec / govulncheck / Trivy / Cosign SPDX SBOM / bedrock-triage-guard / netpolicy-guard / canary-guard / gameday-drill / worm-spool-replayer"]
+        GHA["gosec / govulncheck / Trivy / Cosign SPDX SBOM / slsa-provenance-guard / bedrock-triage-guard / netpolicy-guard / canary-guard / gameday-drill"]
         TFT["terraform test (27 runs / 18 expect_failures) & Live 0-Destroy Split Proof"]
     end
 
@@ -83,7 +83,7 @@ flowchart TB
 
 All 5 CI jobs run automatically on GitHub Actions in ~3.5 minutes at `$0` cloud runtime cost:
 
-- **Go Security & Race Suite**: `gofmt -s`, `go vet`, `go test -race -cover`, `gosec`, `govulncheck` (`0` external dependencies in `go.mod` → `0` transitive CVEs), plus positive/negative CLI gates for `bedrock-triage-guard`, `netpolicy-guard`, `canary-guard`, `gameday-drill`, and `worm-spool-replayer` (SHA-256 forensic outbox tamper rejection & replay).
+- **Go Security & Race Suite**: `gofmt -s`, `go vet`, `go test -race -cover`, `gosec`, `govulncheck` (`0` external dependencies in `go.mod` → `0` transitive CVEs), plus positive/negative CLI gates for `slsa-provenance-guard` (`DSSEv1` PAE + SLSA v1.0 digest binding), `bedrock-triage-guard`, `netpolicy-guard`, `canary-guard`, `gameday-drill`, and `worm-spool-replayer`.
 - **Container Supply-Chain Gate**: Hardened Docker runtime smoke test (`--read-only --cap-drop=ALL --security-opt=no-new-privileges`), `trivy image`, SPDX-2.3 SBOM generation, `cosign sign` & `cosign attest` verification, and `supplychain-guard` zero-shell enforcement.
 - **Live Kubernetes 1.32 + Cilium 1.16 + Gateway API v1.2 E2E**: CEL Admission (1 allow + 8 rejections), RBAC `can-i` negative checks (`delete=no`, `kube-system=no`, `secrets=no`), Cilium Envoy L7 (`403 Forbidden` on unapproved routes), Cloud IMDS `169.254.169.254/32` drop, signed Falco webhook → live Go `quarantine-controller` No-Kill Pod isolation (`restarts=0`), and live `HTTPRoute` `90/10` → `100/0` auto-rollback.
 - **Multi-Account Terraform & LocalStack (`ENFORCE_IAM=1`)**: `terraform fmt`, `trivy config` (`infra/` & `apps/`), **27 `terraform test` runs (18 negative `expect_failures`)**, live monolith-to-split `0 to destroy` migration proof, Organizations member-account SCP allow/deny verification, and zero-drift `terraform plan -detailed-exitcode`.
@@ -91,6 +91,7 @@ All 5 CI jobs run automatically on GitHub Actions in ~3.5 minutes at `$0` cloud 
 ## Architecture Decision Records (ADRs)
 
 - [Threat Model (MITRE ATT&CK / ATLAS & OWASP LLM Coverage Matrix)](docs/threat-model.md)
+- [ADR-0013: In-Toto DSSEv1 Pre-Authentication Cryptographic Verification and SLSA v1.0 Provenance Digest Binding](docs/adr/0013-slsa-v1-dsse-provenance-and-digest-binding.md)
 - [ADR-0012: Falco Alert-Storm Singleflight Coalescing, Backpressure Shedding, and Tiered WORM Outbox Replay](docs/adr/0012-alert-storm-coalescing-and-tiered-worm-outbox-replay.md)
 - [ADR-0011: AWS FIS-Style `StopCondition` Assumed-Breach GameDay Orchestrator and Quantitative MTTR / RPO=0 SLAs](docs/adr/0011-fis-stop-condition-breach-gameday-and-mttr-sla.md)
 - [ADR-0010: Kubernetes Gateway API v1 Canary Delivery, Multi-Window Burn-Rate Rollbacks, and `TreatMissingData: breaching` Heartbeats](docs/adr/0010-gateway-api-canary-burn-rate-rollback-and-heartbeat-breach.md)

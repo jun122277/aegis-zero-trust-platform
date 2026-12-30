@@ -20,7 +20,7 @@
 ```mermaid
 flowchart TB
     subgraph CI["1. Shift-Left Supply Chain, IaC & GenAI Policy Gates (GitHub Actions OIDC)"]
-        GHA["gosec / govulncheck / Trivy / Cosign SPDX SBOM / bedrock-triage-guard / netpolicy-guard / canary-guard / gameday-drill / worm-spool-replayer"]
+        GHA["gosec / govulncheck / Trivy / Cosign SPDX SBOM / slsa-provenance-guard / bedrock-triage-guard / netpolicy-guard / canary-guard / gameday-drill"]
         TFT["terraform test (27 runs / 18 expect_failures) & Live 0-Destroy Split Proof"]
     end
 
@@ -105,6 +105,7 @@ aegis-zero-trust-platform/
 │   ├── netprobe/                     # Go: Distroless Pod 内 E2E 通信・HMAC Webhook 署名検証バイナリ
 │   ├── order-api/                    # Go: Order API エントリポイント & 内蔵 Distroless ヘルスチェック
 │   ├── quarantine-controller/        # Go: Falco Webhook 署名検証・Singleflight バースト制御・無殺傷 Patch サーバ
+│   ├── slsa-provenance-guard/        # Go: in-toto DSSEv1 PAE 署名検証 & SLSA v1.0 Provenance ダイジェスト束縛 CLI
 │   ├── supplychain-guard/            # Go: @sha256 ダイジェスト固定 & SPDX SBOM 攻撃面ポリシー検証 CLI
 │   └── worm-spool-replayer/          # Go: ローカル WORM Outbox の SHA-256 改ざん検査 & S3 Object Lock 再送 CLI
 ├── deploy/
@@ -118,7 +119,7 @@ aegis-zero-trust-platform/
 │       └── prometheus-amp-slo-rules.yaml # Prometheus / AWS AMP 互換 Multi-Window SLO & Heartbeat 欠損アラートルール
 ├── docs/
 │   ├── threat-model.md               # MITRE ATT&CK / ATLAS 多層防御マトリクス
-│   └── adr/                          # Architecture Decision Records (ADR-0001〜0012)
+│   └── adr/                          # Architecture Decision Records (ADR-0001〜0013)
 ├── infra/
 │   ├── modules/
 │   │   ├── worm-audit-vault/         # 一方向暗号化 KMS CMK + S3 Object Lock (WORM: Forensics & Bedrock Logs)
@@ -139,14 +140,18 @@ aegis-zero-trust-platform/
     ├── netpolicy/                    # Go: 加算 Allow 隔離バイパス・L4/L7 シャドウ化・IMDS Deny 静的監査
     ├── orderapi/                     # Go: セキュア Order API (slog 機密マスク監査ログ / OpenMetrics / SSRF 防御)
     ├── policy/                       # Go: リプレイ耐性 HMAC 検証 & Critical Namespace 誤隔離防止ガード
-    ├── quarantine/                   # Go: Projected SA TLS Pod Patcher / SigV4 S3 WORM / STS TokenIssueTime 失効
+    ├── quarantine/                   # Go: Projected SA TLS Pod Patcher / SigV4 S3 WORM / Singleflight & Outbox
+    ├── slsa/                         # Go: DSSEv1 PAE (ECDSA/Ed25519) 検証 & SLSA v1.0 Provenance エンジン
     └── supplychain/                  # Go: OCI @sha256 ダイジェスト検証 & SPDX-2.x SBOM 禁止パッケージ検査
 ```
 
 ## Documentation, Technical Articles & Design Records
 
-- **Zenn 解説記事**: [【Terraform】AWS課金0円でマルチアカウントWORM監査隔離とDestroy 0のState分割をCIで自動証明する](https://zenn.dev/jun1222/articles/terraform-worm-audit-zero-destroy-ci)
+- **Zenn 解説記事（連載）**:
+  1. [【Terraform】AWS課金0円でマルチアカウントWORM監査隔離とDestroy 0のState分割をCIで自動証明する](https://zenn.dev/jun1222/articles/terraform-worm-audit-zero-destroy-ci)
+  2. [【Kubernetes×Go】侵害Podをdeleteせず隔離する：CEL AdmissionとCilium L7無殺傷封じ込め](https://zenn.dev/jun1222/articles/k8s-cilium-no-kill-pod-quarantine-go)
 - [Threat Model (MITRE ATT&CK / ATLAS Coverage Matrix)](docs/threat-model.md)
+- [ADR-0013: In-Toto DSSEv1 Pre-Authentication Cryptographic Verification and SLSA v1.0 Provenance Digest Binding](docs/adr/0013-slsa-v1-dsse-provenance-and-digest-binding.md)
 - [ADR-0012: Falco Alert-Storm Singleflight Coalescing, Backpressure Shedding, and Tiered WORM Outbox Replay](docs/adr/0012-alert-storm-coalescing-and-tiered-worm-outbox-replay.md)
 - [ADR-0011: AWS FIS-Style `StopCondition` Assumed-Breach GameDay Orchestrator and Quantitative MTTR / RPO=0 SLAs](docs/adr/0011-fis-stop-condition-breach-gameday-and-mttr-sla.md)
 - [ADR-0010: Kubernetes Gateway API v1 Canary Delivery, Multi-Window Burn-Rate Rollbacks, and `TreatMissingData: breaching` Heartbeats](docs/adr/0010-gateway-api-canary-burn-rate-rollback-and-heartbeat-breach.md)
