@@ -273,6 +273,56 @@ jobs:
           fi
           rm -rf "$KEY_DIR"
 
+      - name: Verify tfplan-guard CLI Zero-Destroy, WORM, closed-VPC & Bedrock VPCE plan-json controls
+        run: |
+          go build -o "${RUNNER_TEMP}/tfplan-guard" ./cmd/tfplan-guard
+
+          "${RUNNER_TEMP}/tfplan-guard" -require-zero-destroy <<'EOF' >/dev/null
+          {
+            "format_version": "1.2",
+            "resource_changes": [
+              {"address": "aws_vpc.workload", "type": "aws_vpc", "change": {"actions": ["no-op"]}},
+              {
+                "address": "aws_vpc_endpoint.bedrock_runtime",
+                "type": "aws_vpc_endpoint",
+                "change": {"actions": ["create"], "after": {"service_name": "com.amazonaws.us-east-1.bedrock-runtime"}}
+              }
+            ]
+          }
+          EOF
+
+          if "${RUNNER_TEMP}/tfplan-guard" -require-zero-destroy <<'EOF' >/dev/null 2>&1; then
+          {
+            "format_version": "1.2",
+            "resource_changes": [
+              {
+                "address": "module.worm.aws_s3_bucket.audit",
+                "type": "aws_s3_bucket",
+                "change": {"actions": ["delete", "create"], "after": {"force_destroy": false}}
+              }
+            ]
+          }
+          EOF
+            echo "::error::tfplan-guard unexpectedly permitted WORM S3 bucket replacement under -require-zero-destroy!"
+            exit 1
+          fi
+
+          if "${RUNNER_TEMP}/tfplan-guard" <<'EOF' >/dev/null 2>&1; then
+          {
+            "format_version": "1.2",
+            "resource_changes": [
+              {
+                "address": "aws_vpc_endpoint.bedrock_control_plane",
+                "type": "aws_vpc_endpoint",
+                "change": {"actions": ["create"], "after": {"service_name": "com.amazonaws.us-east-1.bedrock"}}
+              }
+            ]
+          }
+          EOF
+            echo "::error::tfplan-guard unexpectedly permitted Control-Plane Bedrock VPC endpoint in workload VPC!"
+            exit 1
+          fi
+
   container-supply-chain-security:
     name: Container CKS Smoke, Trivy CVE, SPDX SBOM & Cosign Attestation
     runs-on: ubuntu-latest
@@ -534,9 +584,10 @@ jobs:
               '| Layer / Gate | Result | Verification Detail |',
               '|---|---|---|',
               '| `gofmt -s` & `go vet` | ✅ Passed | Idiomatic Go AST & static analysis clean |',
-              '| `go test -race -cover` | ✅ Passed | Coverage: **`' + cov + '`** (`policy` + `orderapi` + `supplychain` + `slsa` + `bedrockguard` + `netpolicy` + `quarantine` + `canary` + `gameday` race & guardrails) |',
+              '| `go test -race -cover` | ✅ Passed | Coverage: **`' + cov + '`** (`policy` + `orderapi` + `supplychain` + `slsa` + `tfplan` + `bedrockguard` + `netpolicy` + `quarantine` + `canary` + `gameday` race & guardrails) |',
               '| `gosec` & `govulncheck` | ✅ Passed | 0 SAST findings / 0 known Go CVEs (pure Go 1.26 stdlib) |',
               '| SLSA v1.0 DSSE Provenance Guard | ✅ Passed | `DSSEv1` PAE ECDSA/Ed25519 verification, OCI `@sha256` digest-swap rejection & hermetic CI builder/ref enforcement |',
+              '| Terraform Plan-JSON Perimeter Guard | ✅ Passed | `terraform show -json` Zero-Destroy / WORM Crown-Jewel protection, closed-VPC / IMDSv2 / 5,120B SCP & Bedrock Control-Plane VPCE block |',
               '| Bedrock AIP-C01 Triage Guard | ✅ Passed | Pre-FM PII redaction, `cachePoint` prefix guard, `guardContent`, OpenSearch/`pgvector` RAG & `RETURN_CONTROL` |',
               '| Gateway Canary & Heartbeat Guard | ✅ Passed | Gateway API TLSv1.3 (`Same` NS), `90/10` canary cap, Multi-Window `14.4x`/`6x` SLO & `TreatMissingData: breaching` `100/0` auto-rollback |',
               '| FIS GameDay & MTTR SLA Drill | ✅ Passed | Pre-flight/mid-drill FIS `StopCondition` abort (`kube-system` / SLO burn / missing heartbeat) & E2E No-Kill + RPO=0 WORM + `100/0` MTTR SLA |',
